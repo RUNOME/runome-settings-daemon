@@ -31,6 +31,8 @@ pub trait Service: 'static {
     const BUS_NAME: &'static str;
     /// The object whose signals mean that something changed, or none for every object.
     const WATCHED_PATH: Option<&'static str>;
+    /// Whether the service is started when it does not run yet.
+    const STARTS_SERVICE: bool = false;
     /// What is known about the service, where the default means that it is missing.
     type State: Clone + Default + PartialEq + Send;
     type Request: Send + std::fmt::Debug;
@@ -171,6 +173,11 @@ async fn follow<S: Service>(
         owners.map(|_| Event::Changed).boxed(),
         requests.map(Event::Request).boxed(),
     ]);
+    if S::STARTS_SERVICE
+        && let Err(error) = names.start_service_by_name(S::BUS_NAME.try_into()?, 0).await
+    {
+        debug!(%error, service = S::BUS_NAME, "The service is missing");
+    }
     let mut last = S::State::default();
     let mut finished = 0;
     loop {

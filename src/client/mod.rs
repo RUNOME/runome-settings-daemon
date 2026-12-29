@@ -2,6 +2,7 @@
 
 pub mod battery;
 pub mod bluetooth;
+pub mod drives;
 pub mod link;
 pub mod network;
 pub mod power_mode;
