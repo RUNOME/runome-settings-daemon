@@ -2,6 +2,7 @@
 
 #[cfg(feature = "client")]
 pub mod client;
+pub mod screens;
 pub mod settings;
 
 pub use settings::Settings;

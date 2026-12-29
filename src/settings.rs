@@ -8,6 +8,8 @@ use std::{
 
 use serde::{Deserialize, Serialize};
 
+use crate::screens::{self, ScreenSettings};
+
 const DEFAULT_LOCK_MINUTES: u32 = 5;
 /// The longest time a user can choose, which is one day.
 const MAX_MINUTES: u32 = 24 * 60;
@@ -39,6 +41,8 @@ pub struct Settings {
     pub keyboard_layout: String,
     /// The name of the desktop entry of the input method, or nothing for none.
     pub input_method: String,
+    /// Choices for single screens, which come last because the file format wants tables there.
+    pub screens: Vec<ScreenSettings>,
 }
 
 impl Default for Settings {
@@ -55,6 +59,7 @@ impl Default for Settings {
             has_tap_to_click: true,
             keyboard_layout: String::new(),
             input_method: String::new(),
+            screens: Vec::new(),
         }
     }
 }
@@ -117,7 +122,7 @@ impl Settings {
         } else if self.input_method.contains('/') {
             Err("the input method must be the name of a desktop entry, not a path".to_owned())
         } else {
-            Ok(())
+            screens::check(&self.screens)
         }
     }
 
@@ -187,6 +192,7 @@ impl Settings {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::screens::{PictureMode, Side, Turn};
 
     /// A folder that is gone after the test.
     struct TestFolder(PathBuf);
@@ -222,6 +228,17 @@ mod tests {
             wallpaper: "/home/ada/Pictures/\"Sea\".jpg".to_owned(),
             keyboard_layout: "us(intl)".to_owned(),
             input_method: "org.example.Input".to_owned(),
+            screens: vec![ScreenSettings {
+                name: "HDMI-A-1".to_owned(),
+                side: Side::Above,
+                turn: Turn::UpsideDown,
+                mode: Some(PictureMode {
+                    width_px: 1920,
+                    height_px: 1080,
+                    refresh_mhz: 59_940,
+                }),
+                ..ScreenSettings::default()
+            }],
             ..Settings::default()
         };
         changed.save(&folder.file()).expect("the folder is writable");
@@ -243,6 +260,10 @@ mod tests {
         };
         let both = elsewhere.with_changes(&lines).expect("the change is valid");
         assert!(!both.is_dark && both.pointer_speed == -30);
+        let mut with_screen = both.clone();
+        screens::change_screen(&mut with_screen.screens, "DP-1", |screen| screen.is_off = true);
+        let lines = with_screen.changes_since(&both).expect("a screen changed");
+        assert_eq!(both.with_changes(&lines).expect("the change is valid"), with_screen);
     }
 
     #[test]
@@ -257,6 +278,8 @@ mod tests {
             "keyboard_layout = \"us;rm\"",
             "keyboard_layout = \"us(intl\"",
             "input_method = \"/tmp/evil\"",
+            "screens = [{ name = \"\" }]",
+            "screens = [{ name = \"DP-1\", side = \"inside\" }]",
         ];
         for lines in refused {
             assert!(Settings::default().with_changes(lines).is_err(), "{lines}");
