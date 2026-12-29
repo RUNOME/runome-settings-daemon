@@ -1,0 +1,13 @@
+//! Follows the settings, networks, Bluetooth, power and sound without stopping the window.
+
+pub mod battery;
+pub mod bluetooth;
+pub mod link;
+pub mod network;
+pub mod power_mode;
+pub mod settings;
+pub mod sound;
+pub mod wifi;
+
+pub use link::{Bus, Service, ServiceLink};
+pub use settings::SettingsLink;

@@ -9,9 +9,8 @@ use std::{
 use tracing::{error, info};
 use zbus::{ObjectServer, OwnedVariant, Variant, fdo, object_server::SignalEmitter};
 
-use crate::settings::{MAX_LOCK_MINUTES, Settings};
+use rnome_settings_daemon::Settings;
 
-pub const OBJECT_PATH: &str = "/org/rnome/Settings";
 pub const PORTAL_PATH: &str = "/org/freedesktop/portal/desktop";
 const APPEARANCE: &str = "org.freedesktop.appearance";
 const COLOR_SCHEME: &str = "color-scheme";
@@ -36,13 +35,12 @@ impl Store {
         self.settings.lock().unwrap_or_else(PoisonError::into_inner)
     }
 
-    /// Changes the settings only if they can also be saved.
-    fn change(&self, change: impl FnOnce(&mut Settings)) -> fdo::Result<()> {
+    /// Changes the settings only if they can also be saved, and returns whether anything is different.
+    fn change(&self, lines: &str) -> fdo::Result<bool> {
         let mut settings = self.settings();
-        let mut changed = settings.clone();
-        change(&mut changed);
+        let changed = settings.with_changes(lines).map_err(fdo::Error::InvalidArgs)?;
         if changed == *settings {
-            return Ok(());
+            return Ok(false);
         }
         changed.save(&self.file).map_err(|error| {
             error!(%error, file = %self.file.display(), "Could not save the settings");
@@ -50,7 +48,7 @@ impl Store {
         })?;
         info!(?changed, "Changed the settings");
         *settings = changed;
-        Ok(())
+        Ok(true)
     }
 
     fn color_scheme(&self) -> u32 {
@@ -67,44 +65,31 @@ pub struct DesktopInterface(pub Arc<Store>);
 
 #[zbus::interface(name = "org.rnome.Settings")]
 impl DesktopInterface {
+    /// The settings as they are written in their file.
     #[zbus(property)]
-    fn is_dark(&self) -> bool {
-        self.0.settings().is_dark
+    fn settings(&self) -> fdo::Result<String> {
+        self.0.settings().to_text().map_err(fdo::Error::Failed)
     }
 
-    #[zbus(property)]
-    async fn set_is_dark(&self, is_dark: bool, #[zbus(object_server)] server: &ObjectServer) -> zbus::Result<()> {
-        self.0.change(|settings| settings.is_dark = is_dark)?;
-        let portal = server.interface::<_, PortalInterface>(PORTAL_PATH).await?;
-        let value = Variant::from(self.0.color_scheme());
-        PortalInterface::setting_changed(portal.signal_emitter(), APPEARANCE, COLOR_SCHEME, value).await
-    }
-
-    #[zbus(property)]
-    fn lock_after_minutes(&self) -> u32 {
-        self.0.settings().lock_after_minutes
-    }
-
-    #[zbus(property)]
-    fn set_lock_after_minutes(&self, minutes: u32) -> fdo::Result<()> {
-        if minutes > MAX_LOCK_MINUTES {
-            let message = format!("the time must be from 0 to {MAX_LOCK_MINUTES} minutes");
-            return Err(fdo::Error::InvalidArgs(message));
+    /// Replaces some lines of the settings.
+    async fn change(
+        &self,
+        lines: &str,
+        #[zbus(signal_emitter)] emitter: SignalEmitter<'_>,
+        #[zbus(object_server)] server: &ObjectServer,
+    ) -> fdo::Result<()> {
+        let old_scheme = self.0.color_scheme();
+        if !self.0.change(lines)? {
+            return Ok(());
         }
-        self.0.change(|settings| settings.lock_after_minutes = minutes)
-    }
-
-    #[zbus(property)]
-    fn wallpaper(&self) -> String {
-        self.0.settings().wallpaper.clone()
-    }
-
-    #[zbus(property)]
-    fn set_wallpaper(&self, file: String) -> fdo::Result<()> {
-        if !file.is_empty() && !file.starts_with('/') {
-            return Err(fdo::Error::InvalidArgs("the wallpaper needs a full path".to_owned()));
+        self.settings_changed(&emitter).await?;
+        let scheme = self.0.color_scheme();
+        if scheme != old_scheme {
+            let portal = server.interface::<_, PortalInterface>(PORTAL_PATH).await?;
+            let value = Variant::from(scheme);
+            PortalInterface::setting_changed(portal.signal_emitter(), APPEARANCE, COLOR_SCHEME, value).await?;
         }
-        self.0.change(|settings| settings.wallpaper = file)
+        Ok(())
     }
 }
 
@@ -169,7 +154,7 @@ mod tests {
     #[test]
     fn settings_that_cannot_be_saved_stay_as_they_were() {
         let store = Store::new(PathBuf::from("/dev/null/settings.toml"), Settings::default());
-        assert!(store.change(|settings| settings.is_dark = false).is_err());
+        assert!(store.change("is_dark = false").is_err());
         assert_eq!(store.color_scheme(), PREFER_DARK);
     }
 }

@@ -2,21 +2,17 @@
 
 mod battery;
 mod service;
-mod settings;
 
 use std::{pin::pin, process::ExitCode};
 
 use futures::future::select;
+use rnome_settings_daemon::{SETTINGS_NAME, SETTINGS_PATH, Settings, settings::settings_file};
 use tracing::{error, info, warn};
 use tracing_subscriber::EnvFilter;
 use zbus::connection;
 
-use crate::{
-    service::{DesktopInterface, OBJECT_PATH, PORTAL_PATH, PortalInterface, Store},
-    settings::{Settings, settings_file},
-};
+use crate::service::{DesktopInterface, PORTAL_PATH, PortalInterface, Store};
 
-const SETTINGS_NAME: &str = "org.rnome.Settings";
 const PORTAL_NAME: &str = "org.freedesktop.impl.portal.desktop.rnome";
 
 async fn run() -> Result<(), Box<dyn std::error::Error>> {
@@ -25,7 +21,7 @@ async fn run() -> Result<(), Box<dyn std::error::Error>> {
     let settings = Settings::load(&file).map_err(|error| format!("could not read {}: {error}", file.display()))?;
     let store = Store::new(file, settings);
     let session = connection::Builder::session()
-        .serve_at(OBJECT_PATH, DesktopInterface(store.clone()))
+        .serve_at(SETTINGS_PATH, DesktopInterface(store.clone()))
         .serve_at(PORTAL_PATH, PortalInterface(store))
         .name(SETTINGS_NAME)
         .name(PORTAL_NAME)

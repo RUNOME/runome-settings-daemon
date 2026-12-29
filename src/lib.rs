@@ -1,0 +1,11 @@
+//! The settings of the desktop, and for other programs the ways to follow them and the devices.
+
+#[cfg(feature = "client")]
+pub mod client;
+pub mod settings;
+
+pub use settings::Settings;
+
+/// Where the settings are found on the session bus.
+pub const SETTINGS_NAME: &str = "org.rnome.Settings";
+pub const SETTINGS_PATH: &str = "/org/rnome/Settings";

@@ -3,13 +3,18 @@
 use std::{
     env, fs, io,
     path::{Path, PathBuf},
+    time::Duration,
 };
 
 use serde::{Deserialize, Serialize};
 
 const DEFAULT_LOCK_MINUTES: u32 = 5;
 /// The longest time a user can choose, which is one day.
-pub const MAX_LOCK_MINUTES: u32 = 24 * 60;
+const MAX_MINUTES: u32 = 24 * 60;
+/// The slowest and the fastest pointer.
+pub const MAX_POINTER_SPEED: i32 = 100;
+pub const MIN_SCALE_PERCENT: u32 = 100;
+pub const MAX_SCALE_PERCENT: u32 = 300;
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(default)]
@@ -17,8 +22,21 @@ pub struct Settings {
     pub is_dark: bool,
     /// Minutes without input until the screen locks, or 0 for never.
     pub lock_after_minutes: u32,
+    /// Minutes without input until the computer sleeps, or 0 for never.
+    pub suspend_after_minutes: u32,
     /// A picture file, or nothing for the plain background.
     pub wallpaper: String,
+    /// Whether notifications stay in the list without appearing on the screen.
+    pub is_do_not_disturb: bool,
+    /// The size of everything on the screen in percent, or 0 for what fits the screen.
+    pub scale_percent: u32,
+    /// The pointer speed from -100 to 100.
+    pub pointer_speed: i32,
+    /// Whether content follows the fingers on a touchpad.
+    pub has_natural_scrolling: bool,
+    pub has_tap_to_click: bool,
+    /// A layout such as `de` or `us(intl)`, or nothing for the one of the computer.
+    pub keyboard_layout: String,
 }
 
 impl Default for Settings {
@@ -26,8 +44,105 @@ impl Default for Settings {
         Self {
             is_dark: true,
             lock_after_minutes: DEFAULT_LOCK_MINUTES,
+            suspend_after_minutes: 0,
             wallpaper: String::new(),
+            is_do_not_disturb: false,
+            scale_percent: 0,
+            pointer_speed: 0,
+            has_natural_scrolling: true,
+            has_tap_to_click: true,
+            keyboard_layout: String::new(),
         }
+    }
+}
+
+fn minutes(count: u32) -> Option<Duration> {
+    (count > 0).then(|| Duration::from_mins(u64::from(count)))
+}
+
+/// Splits a layout such as `us(intl)` into its name and variant.
+pub fn layout_parts(layout: &str) -> Option<(&str, &str)> {
+    let (name, variant) = match layout.split_once('(') {
+        Some((name, rest)) => (name, rest.strip_suffix(')')?),
+        None => (layout, ""),
+    };
+    let is_plain = |text: &str| {
+        let mut letters = text.chars();
+        letters.all(|letter| letter.is_ascii_alphanumeric() || "_-".contains(letter))
+    };
+    (is_plain(name) && is_plain(variant)).then_some((name, variant))
+}
+
+impl Settings {
+    /// Returns how long nobody uses the computer before the screen locks, or nothing for never.
+    pub fn lock_after(&self) -> Option<Duration> {
+        minutes(self.lock_after_minutes)
+    }
+
+    /// Returns how long nobody uses the computer before it sleeps, or nothing for never.
+    pub fn suspend_after(&self) -> Option<Duration> {
+        minutes(self.suspend_after_minutes)
+    }
+
+    pub fn wallpaper_file(&self) -> Option<&Path> {
+        (!self.wallpaper.is_empty()).then(|| Path::new(&self.wallpaper))
+    }
+
+    /// Returns the chosen size of everything on the screen, or nothing for what fits the screen.
+    pub fn scale(&self) -> Option<f64> {
+        const WHOLE_PERCENT: f64 = 100.0;
+        (self.scale_percent > 0).then(|| f64::from(self.scale_percent) / WHOLE_PERCENT)
+    }
+
+    /// Says which value cannot be used.
+    fn check(&self) -> Result<(), String> {
+        let is_scale = |percent| (MIN_SCALE_PERCENT..=MAX_SCALE_PERCENT).contains(&percent);
+        if self.lock_after_minutes > MAX_MINUTES || self.suspend_after_minutes > MAX_MINUTES {
+            Err(format!("a time must be from 0 to {MAX_MINUTES} minutes"))
+        } else if !self.wallpaper.is_empty() && !self.wallpaper.starts_with('/') {
+            Err("the wallpaper needs a full path".to_owned())
+        } else if self.scale_percent != 0 && !is_scale(self.scale_percent) {
+            Err(format!(
+                "the scale must be 0 or from {MIN_SCALE_PERCENT} to {MAX_SCALE_PERCENT}"
+            ))
+        } else if !(-MAX_POINTER_SPEED..=MAX_POINTER_SPEED).contains(&self.pointer_speed) {
+            Err(format!(
+                "the pointer speed must be from -{MAX_POINTER_SPEED} to {MAX_POINTER_SPEED}"
+            ))
+        } else if layout_parts(&self.keyboard_layout).is_none() {
+            Err("the keyboard layout must look like de or us(intl)".to_owned())
+        } else {
+            Ok(())
+        }
+    }
+
+    /// Reads settings, where missing lines have their defaults.
+    pub fn from_text(text: &str) -> Result<Self, String> {
+        let settings: Self = toml::from_str(text).map_err(|error| error.to_string())?;
+        settings.check().map(|()| settings)
+    }
+
+    pub fn to_text(&self) -> Result<String, String> {
+        toml::to_string(self).map_err(|error| error.to_string())
+    }
+
+    /// Returns the lines that differ from older settings.
+    pub fn changes_since(&self, before: &Self) -> Option<String> {
+        let table = |settings: &Self| toml::Table::try_from(settings).ok();
+        let (mut changed, before) = (table(self)?, table(before)?);
+        changed.retain(|name, value| before.get(name) != Some(value));
+        (!changed.is_empty()).then(|| changed.to_string())
+    }
+
+    /// Returns the settings with some lines replaced.
+    pub fn with_changes(&self, lines: &str) -> Result<Self, String> {
+        let changes: toml::Table = lines.parse().map_err(|error: toml::de::Error| error.to_string())?;
+        let mut table = toml::Table::try_from(self).map_err(|error| error.to_string())?;
+        if let Some(name) = changes.keys().find(|name| !table.contains_key(*name)) {
+            return Err(format!("there is no setting called {name}"));
+        }
+        table.extend(changes);
+        Self::from_text(&table.to_string())
     }
 }
 
@@ -46,7 +161,7 @@ impl Settings {
     /// Reads the file, or returns the defaults when there is none yet.
     pub fn load(file: &Path) -> io::Result<Self> {
         match fs::read_to_string(file) {
-            Ok(text) => toml::from_str(&text).map_err(io::Error::other),
+            Ok(text) => Self::from_text(&text).map_err(io::Error::other),
             Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(Self::default()),
             Err(error) => Err(error),
         }
@@ -54,7 +169,7 @@ impl Settings {
 
     /// Replaces the file in one step, so a crash never leaves half of it.
     pub fn save(&self, file: &Path) -> io::Result<()> {
-        let text = toml::to_string(self).map_err(io::Error::other)?;
+        let text = self.to_text().map_err(io::Error::other)?;
         if let Some(folder) = file.parent() {
             fs::create_dir_all(folder)?;
         }
@@ -100,9 +215,62 @@ mod tests {
             is_dark: false,
             lock_after_minutes: 0,
             wallpaper: "/home/ada/Pictures/\"Sea\".jpg".to_owned(),
+            keyboard_layout: "us(intl)".to_owned(),
+            ..Settings::default()
         };
         changed.save(&folder.file()).expect("the folder is writable");
         assert_eq!(Settings::load(&folder.file()).expect("the file is valid"), changed);
+    }
+
+    #[test]
+    fn a_change_leaves_other_settings_alone() {
+        let before = Settings::default();
+        let mut after = before.clone();
+        after.pointer_speed = -30;
+        let lines = after.changes_since(&before).expect("one setting changed");
+        assert_eq!(lines.trim(), "pointer_speed = -30");
+        assert_eq!(after.changes_since(&after), None);
+        // Another program changed something else in the meantime.
+        let elsewhere = Settings {
+            is_dark: false,
+            ..before
+        };
+        let both = elsewhere.with_changes(&lines).expect("the change is valid");
+        assert!(!both.is_dark && both.pointer_speed == -30);
+    }
+
+    #[test]
+    fn changes_that_make_no_sense_are_refused() {
+        let refused = [
+            "no_such_setting = 1",
+            "is_dark = 3",
+            "lock_after_minutes = 100000",
+            "scale_percent = 20",
+            "pointer_speed = 101",
+            "wallpaper = \"sea.jpg\"",
+            "keyboard_layout = \"us;rm\"",
+            "keyboard_layout = \"us(intl\"",
+        ];
+        for lines in refused {
+            assert!(Settings::default().with_changes(lines).is_err(), "{lines}");
+        }
+    }
+
+    #[test]
+    fn zero_minutes_means_never() {
+        let settings = |lock_after_minutes| Settings {
+            lock_after_minutes,
+            ..Settings::default()
+        };
+        assert_eq!(settings(0).lock_after(), None);
+        assert_eq!(settings(2).lock_after(), Some(Duration::from_mins(2)));
+    }
+
+    #[test]
+    fn layouts_have_a_name_and_a_variant() {
+        assert_eq!(layout_parts("de"), Some(("de", "")));
+        assert_eq!(layout_parts("us(altgr-intl)"), Some(("us", "altgr-intl")));
+        assert_eq!(layout_parts(""), Some(("", "")));
     }
 
     #[test]
