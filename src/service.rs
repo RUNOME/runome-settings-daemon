@@ -14,6 +14,9 @@ use rnome_settings_daemon::Settings;
 pub const PORTAL_PATH: &str = "/org/freedesktop/portal/desktop";
 const APPEARANCE: &str = "org.freedesktop.appearance";
 const COLOR_SCHEME: &str = "color-scheme";
+const ACCENT_COLOR: &str = "accent-color";
+/// The rust color of the desktop, as red, green and blue.
+const ACCENT_CHANNELS: [u8; 3] = [0xc4, 0x54, 0x1a];
 const PREFER_DARK: u32 = 1;
 const PREFER_LIGHT: u32 = 2;
 
@@ -93,6 +96,13 @@ impl DesktopInterface {
     }
 }
 
+/// Returns the accent the way other programs expect it, as shares from 0 to 1.
+fn accent() -> fdo::Result<OwnedVariant> {
+    let [red, green, blue] = ACCENT_CHANNELS.map(|channel| f64::from(channel) / f64::from(u8::MAX));
+    let value = Variant::from((red, green, blue)).try_to_owned();
+    value.map_err(|error| fdo::Error::Failed(error.to_string()))
+}
+
 /// The interface other programs ask through the desktop portal.
 pub struct PortalInterface(pub Arc<Store>);
 
@@ -107,20 +117,27 @@ fn is_wanted(namespaces: &[String], name: &str) -> bool {
 
 #[zbus::interface(name = "org.freedesktop.impl.portal.Settings")]
 impl PortalInterface {
-    fn read_all(&self, namespaces: Vec<String>) -> HashMap<&'static str, HashMap<&'static str, OwnedVariant>> {
+    fn read_all(
+        &self,
+        namespaces: Vec<String>,
+    ) -> fdo::Result<HashMap<&'static str, HashMap<&'static str, OwnedVariant>>> {
         let mut found = HashMap::new();
         if is_wanted(&namespaces, APPEARANCE) {
             let scheme = OwnedVariant::from(self.0.color_scheme());
-            found.insert(APPEARANCE, HashMap::from([(COLOR_SCHEME, scheme)]));
+            found.insert(
+                APPEARANCE,
+                HashMap::from([(COLOR_SCHEME, scheme), (ACCENT_COLOR, accent()?)]),
+            );
         }
-        found
+        Ok(found)
     }
 
     fn read(&self, namespace: &str, key: &str) -> fdo::Result<OwnedVariant> {
-        if (namespace, key) == (APPEARANCE, COLOR_SCHEME) {
-            return Ok(OwnedVariant::from(self.0.color_scheme()));
+        match (namespace, key) {
+            (APPEARANCE, COLOR_SCHEME) => Ok(OwnedVariant::from(self.0.color_scheme())),
+            (APPEARANCE, ACCENT_COLOR) => accent(),
+            _ => Err(fdo::Error::Failed(format!("there is no setting {key} in {namespace}"))),
         }
-        Err(fdo::Error::Failed(format!("there is no setting {key} in {namespace}")))
     }
 
     #[zbus(signal)]
@@ -149,6 +166,12 @@ mod tests {
         assert!(asks(APPEARANCE));
         assert!(!asks("org.gnome.*"));
         assert!(is_wanted(&[], APPEARANCE));
+    }
+
+    #[test]
+    fn the_accent_has_the_form_other_programs_read() {
+        let accent = accent().expect("the color is a plain value");
+        assert_eq!(accent.value_signature().to_string(), "(ddd)");
     }
 
     #[test]
