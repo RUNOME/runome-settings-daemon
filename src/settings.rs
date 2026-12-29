@@ -41,6 +41,8 @@ pub struct Settings {
     pub keyboard_layout: String,
     /// The name of the desktop entry of the input method, or nothing for none.
     pub input_method: String,
+    /// Whether the keyboard on the screen appears for every text, and not only after a touch.
+    pub has_screen_keyboard: bool,
     /// Choices for single screens, which come last because the file format wants tables there.
     pub screens: Vec<ScreenSettings>,
 }
@@ -59,6 +61,7 @@ impl Default for Settings {
             has_tap_to_click: true,
             keyboard_layout: String::new(),
             input_method: String::new(),
+            has_screen_keyboard: false,
             screens: Vec::new(),
         }
     }
