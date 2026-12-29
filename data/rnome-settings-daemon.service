@@ -1,0 +1,9 @@
+[Unit]
+Description=RNOME settings
+PartOf=graphical-session.target
+
+[Service]
+Type=dbus
+BusName=org.rnome.Settings
+ExecStart=rnome-settings-daemon
+Restart=on-failure

@@ -1,0 +1,4 @@
+[D-BUS Service]
+Name=org.freedesktop.impl.portal.desktop.rnome
+Exec=/bin/false
+SystemdService=rnome-settings-daemon.service

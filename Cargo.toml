@@ -1,0 +1,27 @@
+[package]
+name = "rnome-settings-daemon"
+version = "0.1.0"
+description = "Keeps the settings of the RNOME desktop and watches the battery"
+edition = "2024"
+rust-version = "1.100"
+publish = false
+
+[dependencies]
+futures = "0.3"
+serde = { version = "1", features = ["derive"] }
+toml = "1"
+tracing = "0.1"
+tracing-subscriber = { version = "0.3", default-features = false, features = ["env-filter", "fmt"] }
+zbus = "6"
+
+[lints.rust]
+unsafe_code = "deny"
+unused_must_use = "deny"
+
+[lints.clippy]
+all = { level = "warn", priority = -1 }
+unwrap_used = "warn"
+
+[profile.release]
+lto = "thin"
+debug = "line-tables-only"
