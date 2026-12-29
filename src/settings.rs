@@ -37,6 +37,8 @@ pub struct Settings {
     pub has_tap_to_click: bool,
     /// A layout such as `de` or `us(intl)`, or nothing for the one of the computer.
     pub keyboard_layout: String,
+    /// The name of the desktop entry of the input method, or nothing for none.
+    pub input_method: String,
 }
 
 impl Default for Settings {
@@ -52,6 +54,7 @@ impl Default for Settings {
             has_natural_scrolling: true,
             has_tap_to_click: true,
             keyboard_layout: String::new(),
+            input_method: String::new(),
         }
     }
 }
@@ -111,6 +114,8 @@ impl Settings {
             ))
         } else if layout_parts(&self.keyboard_layout).is_none() {
             Err("the keyboard layout must look like de or us(intl)".to_owned())
+        } else if self.input_method.contains('/') {
+            Err("the input method must be the name of a desktop entry, not a path".to_owned())
         } else {
             Ok(())
         }
@@ -216,6 +221,7 @@ mod tests {
             lock_after_minutes: 0,
             wallpaper: "/home/ada/Pictures/\"Sea\".jpg".to_owned(),
             keyboard_layout: "us(intl)".to_owned(),
+            input_method: "org.example.Input".to_owned(),
             ..Settings::default()
         };
         changed.save(&folder.file()).expect("the folder is writable");
@@ -250,6 +256,7 @@ mod tests {
             "wallpaper = \"sea.jpg\"",
             "keyboard_layout = \"us;rm\"",
             "keyboard_layout = \"us(intl\"",
+            "input_method = \"/tmp/evil\"",
         ];
         for lines in refused {
             assert!(Settings::default().with_changes(lines).is_err(), "{lines}");
