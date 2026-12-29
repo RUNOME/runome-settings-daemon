@@ -5,6 +5,7 @@ pub mod bluetooth;
 pub mod drives;
 pub mod link;
 pub mod network;
+pub mod permissions;
 pub mod power_mode;
 pub mod settings;
 pub mod sound;
