@@ -1,16 +1,16 @@
 #!/bin/sh
-# Installs or removes rnome-settings-daemon after it was built with "cargo build --release".
+# Installs or removes runome-settings-daemon after it was built with "cargo build --release".
 set -eu
 cd "$(dirname "$0")"
 built=${CARGO_TARGET_DIR:-target}/release
 # Packages set DESTDIR to collect the files in a folder.
 root=${DESTDIR:-}
 files="\
-755 $built/rnome-settings-daemon /usr/bin/rnome-settings-daemon
-644 data/rnome-settings-daemon.service /usr/lib/systemd/user/rnome-settings-daemon.service
-644 data/org.rnome.Settings.service /usr/share/dbus-1/services/org.rnome.Settings.service
-644 data/org.freedesktop.impl.portal.desktop.rnome.service /usr/share/dbus-1/services/org.freedesktop.impl.portal.desktop.rnome.service
-644 data/rnome.portal /usr/share/xdg-desktop-portal/portals/rnome.portal"
+755 $built/runome-settings-daemon /usr/bin/runome-settings-daemon
+644 data/runome-settings-daemon.service /usr/lib/systemd/user/runome-settings-daemon.service
+644 data/org.runome.Settings.service /usr/share/dbus-1/services/org.runome.Settings.service
+644 data/org.freedesktop.impl.portal.desktop.runome.service /usr/share/dbus-1/services/org.freedesktop.impl.portal.desktop.runome.service
+644 data/runome.portal /usr/share/xdg-desktop-portal/portals/runome.portal"
 
 case ${1:-install} in
 install)

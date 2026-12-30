@@ -6,14 +6,14 @@ mod service;
 use std::{pin::pin, process::ExitCode};
 
 use futures::future::select;
-use rnome_settings_daemon::{SETTINGS_NAME, SETTINGS_PATH, Settings, settings::settings_file};
+use runome_settings_daemon::{SETTINGS_NAME, SETTINGS_PATH, Settings, settings::settings_file};
 use tracing::{error, info, warn};
 use tracing_subscriber::EnvFilter;
 use zbus::connection;
 
 use crate::service::{DesktopInterface, PORTAL_PATH, PortalInterface, Store};
 
-const PORTAL_NAME: &str = "org.freedesktop.impl.portal.desktop.rnome";
+const PORTAL_NAME: &str = "org.freedesktop.impl.portal.desktop.runome";
 
 async fn run() -> Result<(), Box<dyn std::error::Error>> {
     let file = settings_file()?;
@@ -41,7 +41,7 @@ async fn run() -> Result<(), Box<dyn std::error::Error>> {
 }
 
 fn main() -> ExitCode {
-    let filter = EnvFilter::try_from_env("RNOME_LOG").unwrap_or_else(|_| EnvFilter::new("info"));
+    let filter = EnvFilter::try_from_env("RUNOME_LOG").unwrap_or_else(|_| EnvFilter::new("info"));
     tracing_subscriber::fmt()
         .with_env_filter(filter)
         .with_writer(std::io::stderr)

@@ -1,4 +1,0 @@
-[D-BUS Service]
-Name=org.rnome.Settings
-Exec=/bin/false
-SystemdService=rnome-settings-daemon.service

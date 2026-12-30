@@ -8,7 +8,7 @@ use super::link::{Bus, Service};
 
 const ADAPTER: &str = "org.bluez.Adapter1";
 const DEVICE: &str = "org.bluez.Device1";
-const AGENT_PATH: &str = "/org/rnome/BluetoothAgent";
+const AGENT_PATH: &str = "/org/runome/BluetoothAgent";
 /// Says that this program can neither show nor ask for a code.
 const NO_CODES: &str = "NoInputNoOutput";
 

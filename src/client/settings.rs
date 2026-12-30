@@ -8,9 +8,9 @@ use super::link::{Bus, Service, ServiceLink};
 use crate::{SETTINGS_NAME, SETTINGS_PATH, Settings};
 
 #[zbus::proxy(
-    interface = "org.rnome.Settings",
-    default_service = "org.rnome.Settings",
-    default_path = "/org/rnome/Settings"
+    interface = "org.runome.Settings",
+    default_service = "org.runome.Settings",
+    default_path = "/org/runome/Settings"
 )]
 trait SettingsStore {
     #[zbus(property(emits_changed_signal = "false"))]

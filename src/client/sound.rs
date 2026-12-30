@@ -222,7 +222,7 @@ impl Server {
         }))?;
         server.version = reply.version.min(protocol::MAX_VERSION);
         let mut properties = Props::new();
-        properties.set(Prop::ApplicationName, c"RNOME");
+        properties.set(Prop::ApplicationName, c"RUNOME");
         let _: SetClientNameReply = server.ask(&Command::SetClientName(properties))?;
         Ok(server)
     }

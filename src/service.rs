@@ -9,7 +9,7 @@ use std::{
 use tracing::{error, info};
 use zbus::{ObjectServer, OwnedVariant, Variant, fdo, object_server::SignalEmitter};
 
-use rnome_settings_daemon::Settings;
+use runome_settings_daemon::Settings;
 
 pub const PORTAL_PATH: &str = "/org/freedesktop/portal/desktop";
 const APPEARANCE: &str = "org.freedesktop.appearance";
@@ -66,7 +66,7 @@ impl Store {
 /// The interface for the shell and the settings window.
 pub struct DesktopInterface(pub Arc<Store>);
 
-#[zbus::interface(name = "org.rnome.Settings")]
+#[zbus::interface(name = "org.runome.Settings")]
 impl DesktopInterface {
     /// The settings as they are written in their file.
     #[zbus(property)]

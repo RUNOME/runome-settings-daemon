@@ -1,0 +1,9 @@
+[Unit]
+Description=RUNOME settings
+PartOf=graphical-session.target
+
+[Service]
+Type=dbus
+BusName=org.runome.Settings
+ExecStart=runome-settings-daemon
+Restart=on-failure

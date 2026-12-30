@@ -166,7 +166,7 @@ pub fn settings_file() -> io::Result<PathBuf> {
         .filter(|folder| folder.is_absolute());
     let folder = own.or_else(|| env::home_dir().map(|home| home.join(".config")));
     folder
-        .map(|folder| folder.join("rnome/settings.toml"))
+        .map(|folder| folder.join("runome/settings.toml"))
         .ok_or_else(|| io::Error::new(io::ErrorKind::NotFound, "the user has no home folder"))
 }
 
@@ -202,11 +202,11 @@ mod tests {
 
     impl TestFolder {
         fn new(name: &str) -> Self {
-            Self(env::temp_dir().join(format!("rnome-settings-{name}-{}", std::process::id())))
+            Self(env::temp_dir().join(format!("runome-settings-{name}-{}", std::process::id())))
         }
 
         fn file(&self) -> PathBuf {
-            self.0.join("rnome/settings.toml")
+            self.0.join("runome/settings.toml")
         }
     }
 
@@ -309,7 +309,7 @@ mod tests {
     #[test]
     fn a_damaged_file_is_reported() {
         let folder = TestFolder::new("damaged");
-        fs::create_dir_all(folder.0.join("rnome")).expect("the folder is writable");
+        fs::create_dir_all(folder.0.join("runome")).expect("the folder is writable");
         fs::write(folder.file(), "is_dark = perhaps").expect("the folder is writable");
         assert!(Settings::load(&folder.file()).is_err());
         fs::write(folder.file(), "is_dark = false").expect("the folder is writable");

@@ -8,5 +8,5 @@ pub mod settings;
 pub use settings::Settings;
 
 /// Where the settings are found on the session bus.
-pub const SETTINGS_NAME: &str = "org.rnome.Settings";
-pub const SETTINGS_PATH: &str = "/org/rnome/Settings";
+pub const SETTINGS_NAME: &str = "org.runome.Settings";
+pub const SETTINGS_PATH: &str = "/org/runome/Settings";
