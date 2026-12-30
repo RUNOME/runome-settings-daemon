@@ -5,7 +5,7 @@ pub mod client;
 pub mod screens;
 pub mod settings;
 
-pub use settings::Settings;
+pub use settings::{AppFolder, Settings};
 
 /// Where the settings are found on the session bus.
 pub const SETTINGS_NAME: &str = "org.runome.Settings";

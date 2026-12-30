@@ -86,6 +86,8 @@ pub struct Settings {
     pub is_dock_full_length: bool,
     /// Whether the dock leaves the screen when a window needs the space.
     pub is_dock_auto_hidden: bool,
+    /// Whether every screen has a dock, and not only the main one.
+    pub is_dock_on_all_screens: bool,
     /// Whether the user changed which applications are always in the dock.
     pub has_own_pins: bool,
     /// The names of their desktop entries once the user changed them.
@@ -104,8 +106,19 @@ pub struct Settings {
     pub night_light_kelvin: u32,
     pub night_light_start_hour: u8,
     pub night_light_end_hour: u8,
+    /// Groups of applications in the grid, which come late because the file format wants tables there.
+    pub app_folders: Vec<AppFolder>,
     /// Choices for single screens, which come last because the file format wants tables there.
     pub screens: Vec<ScreenSettings>,
+}
+
+/// Applications that share one place in the grid.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct AppFolder {
+    pub name: String,
+    /// The names of their desktop entries.
+    pub apps: Vec<String>,
 }
 
 impl Default for Settings {
@@ -127,6 +140,7 @@ impl Default for Settings {
             dock_icon_size: DEFAULT_DOCK_ICON_SIZE,
             is_dock_full_length: true,
             is_dock_auto_hidden: false,
+            is_dock_on_all_screens: true,
             has_own_pins: false,
             pinned_apps: Vec::new(),
             has_hot_corner: true,
@@ -139,6 +153,7 @@ impl Default for Settings {
             night_light_kelvin: DEFAULT_WARMTH_KELVIN,
             night_light_start_hour: DEFAULT_NIGHT_START_HOUR,
             night_light_end_hour: DEFAULT_NIGHT_END_HOUR,
+            app_folders: Vec::new(),
             screens: Vec::new(),
         }
     }
@@ -146,6 +161,12 @@ impl Default for Settings {
 
 fn minutes(count: u32) -> Option<Duration> {
     (count > 0).then(|| Duration::from_mins(u64::from(count)))
+}
+
+/// Turns a scale in percent into a factor, where 0 stands for no choice.
+pub(crate) fn scale_of(percent: u32) -> Option<f64> {
+    const WHOLE_PERCENT: f64 = 100.0;
+    (percent > 0).then(|| f64::from(percent) / WHOLE_PERCENT)
 }
 
 /// Splits a layout such as `us(intl)` into its name and variant.
@@ -189,8 +210,7 @@ impl Settings {
 
     /// Returns the chosen size of everything on the screen, or nothing for what fits the screen.
     pub fn scale(&self) -> Option<f64> {
-        const WHOLE_PERCENT: f64 = 100.0;
-        (self.scale_percent > 0).then(|| f64::from(self.scale_percent) / WHOLE_PERCENT)
+        scale_of(self.scale_percent)
     }
 
     /// Says which value cannot be used.

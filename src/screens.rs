@@ -2,6 +2,8 @@
 
 use serde::{Deserialize, Serialize};
 
+use crate::settings::{MAX_SCALE_PERCENT, MIN_SCALE_PERCENT, scale_of};
+
 /// Where a screen lies as seen from the main one.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "kebab-case")]
@@ -44,8 +46,17 @@ pub struct ScreenSettings {
     /// Nothing for what the screen prefers.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub mode: Option<PictureMode>,
+    /// The size of everything on the screen in percent, or 0 for what fits it.
+    pub scale_percent: u32,
     /// Whether the screen keeps its pace even for a game that draws at another one.
     pub has_fixed_refresh: bool,
+}
+
+impl ScreenSettings {
+    /// Returns the chosen size of everything on the screen, or nothing for what fits it.
+    pub fn scale(&self) -> Option<f64> {
+        scale_of(self.scale_percent)
+    }
 }
 
 /// Returns what was chosen for a screen, or the defaults.
@@ -74,6 +85,7 @@ pub(crate) fn check(screens: &[ScreenSettings]) -> Result<(), String> {
     let is_repeated =
         |(index, screen): (usize, &ScreenSettings)| screens[..index].iter().any(|other| other.name == screen.name);
     let is_mode = |mode: PictureMode| mode.width_px > 0 && mode.height_px > 0 && mode.refresh_mhz >= 0;
+    let is_scale = |percent: u32| percent == 0 || (MIN_SCALE_PERCENT..=MAX_SCALE_PERCENT).contains(&percent);
     if screens.iter().any(|screen| screen.name.is_empty()) {
         Err("a screen needs a name".to_owned())
     } else if screens.iter().enumerate().any(is_repeated) {
@@ -82,6 +94,10 @@ pub(crate) fn check(screens: &[ScreenSettings]) -> Result<(), String> {
         Err("only one screen can be the main one".to_owned())
     } else if !screens.iter().filter_map(|screen| screen.mode).all(is_mode) {
         Err("the picture size of a screen must be larger than zero".to_owned())
+    } else if !screens.iter().all(|screen| is_scale(screen.scale_percent)) {
+        Err(format!(
+            "the scale of a screen must be 0 or from {MIN_SCALE_PERCENT} to {MAX_SCALE_PERCENT}"
+        ))
     } else {
         Ok(())
     }
@@ -112,5 +128,11 @@ mod tests {
         assert!(check(&[screen("")]).is_err());
         assert!(check(&[screen("DP-1"), screen("DP-1")]).is_err());
         assert!(check(&[screen("DP-1"), screen("DP-2")]).is_err());
+        let scaled = |scale_percent| ScreenSettings {
+            scale_percent,
+            ..screen("DP-1")
+        };
+        assert!(check(&[scaled(MAX_SCALE_PERCENT)]).is_ok());
+        assert!(check(&[scaled(MIN_SCALE_PERCENT - 1)]).is_err());
     }
 }
