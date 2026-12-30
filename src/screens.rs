@@ -44,6 +44,8 @@ pub struct ScreenSettings {
     /// Nothing for what the screen prefers.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub mode: Option<PictureMode>,
+    /// Whether the screen keeps its pace even for a game that draws at another one.
+    pub has_fixed_refresh: bool,
 }
 
 /// Returns what was chosen for a screen, or the defaults.

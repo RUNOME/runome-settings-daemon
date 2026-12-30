@@ -1,6 +1,7 @@
 //! Keeps the settings of the desktop, tells programs about them and watches the battery.
 
 mod battery;
+mod games;
 mod service;
 
 use std::{pin::pin, process::ExitCode};
@@ -35,8 +36,14 @@ async fn run() -> Result<(), Box<dyn std::error::Error>> {
         }
         std::future::pending::<()>().await;
     };
+    let games = async {
+        if let Err(error) = games::serve(&session).await {
+            warn!(%error, "The power mode does not follow games");
+        }
+        std::future::pending::<()>().await;
+    };
     // The session is over when its bus is gone.
-    select(pin!(session.closed()), pin!(watch)).await;
+    select(pin!(session.closed()), select(pin!(watch), pin!(games))).await;
     Ok(())
 }
 

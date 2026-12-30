@@ -1,5 +1,6 @@
 //! Follows the settings, networks, Bluetooth, power and sound without stopping the window.
 
+pub mod awake;
 pub mod battery;
 pub mod bluetooth;
 pub mod drives;
