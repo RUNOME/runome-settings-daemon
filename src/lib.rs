@@ -5,6 +5,7 @@ pub mod client;
 pub mod layouts;
 pub mod screens;
 pub mod settings;
+pub mod shortcuts;
 
 pub use settings::{AppFolder, Settings};
 

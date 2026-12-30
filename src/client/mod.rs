@@ -7,6 +7,7 @@ pub mod date_time;
 pub mod drives;
 pub mod link;
 pub mod network;
+pub mod orientation;
 pub mod pairing;
 pub mod permissions;
 pub mod power_mode;

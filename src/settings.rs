@@ -9,7 +9,10 @@ use std::{
 
 use serde::{Deserialize, Serialize};
 
-use crate::screens::{self, ScreenSettings};
+use crate::{
+    screens::{self, ScreenSettings},
+    shortcuts::{self, ChangedShortcut, OwnShortcut},
+};
 
 const DEFAULT_LOCK_MINUTES: u32 = 5;
 /// The longest time a user can choose, which is one day.
@@ -30,6 +33,8 @@ pub const MAX_WARMTH_KELVIN: u32 = 4700;
 const DEFAULT_WARMTH_KELVIN: u32 = 2700;
 const DEFAULT_NIGHT_START_HOUR: u8 = 20;
 const DEFAULT_NIGHT_END_HOUR: u8 = 6;
+/// How many commands can have keys.
+pub const MAX_OWN_SHORTCUTS: usize = 100;
 pub const HOURS_PER_DAY: u8 = 24;
 
 /// Writes a full hour the way the clock does.
@@ -179,6 +184,8 @@ pub struct Settings {
     pub has_hot_corner: bool,
     /// Whether windows fill a part of the screen when they are dragged to its edge.
     pub has_active_edges: bool,
+    /// Whether several windows stand side by side on their own.
+    pub tiles_windows: bool,
     /// Whether things change at once instead of moving.
     pub has_reduced_motion: bool,
     pub is_clock_24h: bool,
@@ -191,6 +198,11 @@ pub struct Settings {
     pub night_light_end_hour: u8,
     /// Whether all screens show the same.
     pub is_mirroring: bool,
+    /// Whether the screen stays as it is when the computer is turned.
+    pub is_rotation_locked: bool,
+    /// Shortcuts with other keys than usual, which come late because the file format wants tables there.
+    pub changed_shortcuts: Vec<ChangedShortcut>,
+    pub own_shortcuts: Vec<OwnShortcut>,
     /// Groups of applications in the grid, which come late because the file format wants tables there.
     pub app_folders: Vec<AppFolder>,
     /// Choices for single screens, which come last because the file format wants tables there.
@@ -247,6 +259,7 @@ impl Default for Settings {
             quiet_apps: Vec::new(),
             has_hot_corner: true,
             has_active_edges: true,
+            tiles_windows: true,
             has_reduced_motion: false,
             is_clock_24h: false,
             has_clock_weekday: false,
@@ -257,6 +270,9 @@ impl Default for Settings {
             night_light_end_hour: DEFAULT_NIGHT_END_HOUR,
             app_folders: Vec::new(),
             is_mirroring: false,
+            is_rotation_locked: false,
+            changed_shortcuts: Vec::new(),
+            own_shortcuts: Vec::new(),
             screens: Vec::new(),
         }
     }
@@ -392,6 +408,7 @@ impl Settings {
         } else if self.input_method.contains('/') {
             Err("the input method must be the name of a desktop entry, not a path".to_owned())
         } else {
+            shortcuts::check(self)?;
             screens::check(&self.screens)
         }
     }
