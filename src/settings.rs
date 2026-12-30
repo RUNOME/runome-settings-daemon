@@ -18,6 +18,23 @@ pub const MAX_POINTER_SPEED: i32 = 100;
 pub const MIN_SCALE_PERCENT: u32 = 100;
 pub const MAX_SCALE_PERCENT: u32 = 300;
 
+/// The smallest and the largest icons in the dock.
+pub const MIN_DOCK_ICON_SIZE: u32 = 24;
+pub const MAX_DOCK_ICON_SIZE: u32 = 64;
+const DEFAULT_DOCK_ICON_SIZE: u32 = 48;
+
+/// Where the bar with the applications is.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum DockPlace {
+    #[default]
+    Left,
+    Right,
+    Bottom,
+    /// Only the overview shows it.
+    OverviewOnly,
+}
+
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct Settings {
@@ -43,6 +60,17 @@ pub struct Settings {
     pub input_method: String,
     /// Whether the keyboard on the screen appears for every text, and not only after a touch.
     pub has_screen_keyboard: bool,
+    pub dock_place: DockPlace,
+    /// The width of the icons in the dock.
+    pub dock_icon_size: u32,
+    /// Whether the dock fills its side of the screen.
+    pub is_dock_full_length: bool,
+    /// Whether the dock leaves the screen when a window needs the space.
+    pub is_dock_auto_hidden: bool,
+    /// Whether the user changed which applications are always in the dock.
+    pub has_own_pins: bool,
+    /// The names of their desktop entries once the user changed them.
+    pub pinned_apps: Vec<String>,
     /// Choices for single screens, which come last because the file format wants tables there.
     pub screens: Vec<ScreenSettings>,
 }
@@ -62,6 +90,12 @@ impl Default for Settings {
             keyboard_layout: String::new(),
             input_method: String::new(),
             has_screen_keyboard: false,
+            dock_place: DockPlace::default(),
+            dock_icon_size: DEFAULT_DOCK_ICON_SIZE,
+            is_dock_full_length: true,
+            is_dock_auto_hidden: false,
+            has_own_pins: false,
+            pinned_apps: Vec::new(),
             screens: Vec::new(),
         }
     }
@@ -122,6 +156,10 @@ impl Settings {
             ))
         } else if layout_parts(&self.keyboard_layout).is_none() {
             Err("the keyboard layout must look like de or us(intl)".to_owned())
+        } else if !(MIN_DOCK_ICON_SIZE..=MAX_DOCK_ICON_SIZE).contains(&self.dock_icon_size) {
+            Err(format!(
+                "the dock icons must be from {MIN_DOCK_ICON_SIZE} to {MAX_DOCK_ICON_SIZE}"
+            ))
         } else if self.input_method.contains('/') {
             Err("the input method must be the name of a desktop entry, not a path".to_owned())
         } else {
