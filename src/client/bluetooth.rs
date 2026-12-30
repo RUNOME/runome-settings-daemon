@@ -2,15 +2,22 @@
 
 use std::collections::HashMap;
 
+use futures::{
+    StreamExt,
+    future::{Either, select},
+};
 use zbus::{Connection, OwnedObjectPath, OwnedVariant, fdo::ObjectManagerProxy};
 
-use super::link::{Bus, Service};
+use super::{
+    link::{Bus, Service},
+    pairing::{Agent, PairingDesk, PairingEvent},
+};
 
 const ADAPTER: &str = "org.bluez.Adapter1";
 const DEVICE: &str = "org.bluez.Device1";
 const AGENT_PATH: &str = "/org/runome/BluetoothAgent";
-/// Says that this program can neither show nor ask for a code.
-const NO_CODES: &str = "NoInputNoOutput";
+/// Says that this program can show codes and ask for them.
+const CAN_USE_CODES: &str = "KeyboardDisplay";
 
 #[zbus::proxy(interface = "org.bluez.Adapter1", default_service = "org.bluez")]
 trait Adapter {
@@ -26,6 +33,7 @@ trait Device {
     fn connect(&self) -> zbus::Result<()>;
     fn disconnect(&self) -> zbus::Result<()>;
     fn pair(&self) -> zbus::Result<()>;
+    fn cancel_pairing(&self) -> zbus::Result<()>;
     #[zbus(property)]
     fn set_trusted(&self, is_trusted: bool) -> zbus::Result<()>;
 }
@@ -38,34 +46,6 @@ trait Device {
 trait AgentManager {
     fn register_agent(&self, agent: &OwnedObjectPath, capability: &str) -> zbus::Result<()>;
     fn unregister_agent(&self, agent: &OwnedObjectPath) -> zbus::Result<()>;
-}
-
-/// Answers questions during pairing, where everything that needs a person is refused.
-struct Agent;
-
-#[derive(Debug, zbus::DBusError)]
-#[zbus(prefix = "org.bluez.Error")]
-enum AgentError {
-    Rejected,
-}
-
-#[zbus::interface(name = "org.bluez.Agent1")]
-impl Agent {
-    fn release(&self) {}
-
-    fn cancel(&self) {}
-
-    fn request_authorization(&self, _device: OwnedObjectPath) -> Result<(), AgentError> {
-        Err(AgentError::Rejected)
-    }
-
-    fn request_confirmation(&self, _device: OwnedObjectPath, _code: u32) -> Result<(), AgentError> {
-        Err(AgentError::Rejected)
-    }
-
-    fn authorize_service(&self, _device: OwnedObjectPath, _service: String) -> Result<(), AgentError> {
-        Err(AgentError::Rejected)
-    }
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -108,12 +88,12 @@ impl BluetoothState {
     }
 }
 
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug)]
 pub enum BluetoothRequest {
     Power(bool),
     Search(bool),
-    /// Connects a device, and pairs it first if it is new.
-    Connect(BluetoothDevice),
+    /// Connects a device, and pairs it first if it is new, where the desk gets its questions.
+    Connect(BluetoothDevice, PairingDesk),
     Disconnect(BluetoothDevice),
     Forget(BluetoothDevice),
 }
@@ -152,13 +132,22 @@ async fn device<'a>(bus: &Connection, device: &'a BluetoothDevice) -> zbus::Resu
 }
 
 /// Makes a new device known, which needs somebody to answer its questions.
-async fn pair(bus: &Connection, new: &DeviceProxy<'_>) -> zbus::Result<()> {
-    let agent = OwnedObjectPath::try_from(AGENT_PATH)?;
+async fn pair(bus: &Connection, new: &DeviceProxy<'_>, desk: &PairingDesk) -> zbus::Result<()> {
+    let path = OwnedObjectPath::try_from(AGENT_PATH)?;
     let agents = AgentManagerProxy::new(bus).await?;
-    bus.object_server().at(&agent, Agent).await?;
-    agents.register_agent(&agent, NO_CODES).await?;
-    let paired = new.pair().await;
-    agents.unregister_agent(&agent).await?;
+    let (agent, mut stopped) = Agent::new(desk.clone());
+    bus.object_server().at(&path, agent).await?;
+    agents.register_agent(&path, CAN_USE_CODES).await?;
+    let paired = match select(Box::pin(new.pair()), stopped.next()).await {
+        Either::Left((paired, _)) => paired,
+        Either::Right((_, pairing)) => {
+            new.cancel_pairing().await?;
+            pairing.await
+        }
+    };
+    desk.tell(PairingEvent::Over);
+    agents.unregister_agent(&path).await?;
+    bus.object_server().remove::<Agent, _>(&path).await?;
     paired?;
     // A trusted device may connect by itself when it is switched on.
     new.set_trusted(true).await
@@ -205,10 +194,10 @@ impl Service for Bluetooth {
             BluetoothRequest::Power(is_on) => adapter.set_powered(*is_on).await,
             BluetoothRequest::Search(true) => adapter.start_discovery().await,
             BluetoothRequest::Search(false) => adapter.stop_discovery().await,
-            BluetoothRequest::Connect(wanted) => {
+            BluetoothRequest::Connect(wanted, desk) => {
                 let proxy = device(bus, wanted).await?;
                 if !wanted.is_paired {
-                    pair(bus, &proxy).await?;
+                    pair(bus, &proxy, desk).await?;
                 }
                 proxy.connect().await
             }

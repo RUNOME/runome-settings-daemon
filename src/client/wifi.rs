@@ -1,21 +1,23 @@
 //! The wireless networks around the computer, as managed by NetworkManager.
 
-use std::{collections::HashMap, time::Duration};
+use std::{collections::HashMap, os::unix::ffi::OsStrExt, path::PathBuf, time::Duration};
 
 use futures::{
     StreamExt,
     future::{Either, select},
 };
-use zbus::{Connection, OwnedObjectPath, OwnedVariant, Variant};
+use zbus::{Connection, OwnedObjectPath, Variant};
 
 use super::{
     link::{Bus, Service},
-    network::{DeviceProxy, NetworkManagerProxy, WIRELESS_CONNECTION, WIRELESS_DEVICE},
+    network::{
+        DeviceProxy, KnownConnectionProxy, KnownConnectionsProxy, NO_OBJECT, NetworkManagerProxy, Section,
+        WIRELESS_CONNECTION, WIRELESS_DEVICE,
+    },
 };
 
 /// How long a network may take to accept the computer.
 const CONNECT_TIME: Duration = Duration::from_secs(30);
-const NO_OBJECT: &str = "/";
 /// Flags that say how a network is protected.
 const FLAG_PRIVACY: u32 = 0x1;
 const KEY_PASSWORD: u32 = 0x100;
@@ -24,8 +26,6 @@ const KEY_NEW_PASSWORD: u32 = 0x400;
 const KEY_ENCRYPTED_OPEN: u32 = 0x800;
 const ACTIVE_STATE_CONNECTED: u32 = 2;
 const ACTIVE_STATE_ENDED: u32 = 4;
-
-type Section = HashMap<String, OwnedVariant>;
 
 #[zbus::proxy(
     interface = "org.freedesktop.NetworkManager.Device.Wireless",
@@ -53,24 +53,6 @@ trait AccessPoint {
     fn wpa_flags(&self) -> zbus::Result<u32>;
     #[zbus(property(emits_changed_signal = "false"))]
     fn rsn_flags(&self) -> zbus::Result<u32>;
-}
-
-#[zbus::proxy(
-    interface = "org.freedesktop.NetworkManager.Settings",
-    default_service = "org.freedesktop.NetworkManager",
-    default_path = "/org/freedesktop/NetworkManager/Settings"
-)]
-trait KnownConnections {
-    fn list_connections(&self) -> zbus::Result<Vec<OwnedObjectPath>>;
-}
-
-#[zbus::proxy(
-    interface = "org.freedesktop.NetworkManager.Settings.Connection",
-    default_service = "org.freedesktop.NetworkManager"
-)]
-trait KnownConnection {
-    fn get_settings(&self) -> zbus::Result<HashMap<String, Section>>;
-    fn delete(&self) -> zbus::Result<()>;
 }
 
 #[zbus::proxy(
@@ -117,7 +99,10 @@ impl Protection {
     }
 
     pub fn needs_password(self) -> bool {
-        matches!(self, Protection::Password | Protection::NewPassword)
+        matches!(
+            self,
+            Protection::Password | Protection::NewPassword | Protection::Outdated
+        )
     }
 
     /// Returns what NetworkManager calls the way to log in.
@@ -126,9 +111,97 @@ impl Protection {
             Protection::Password => Some("wpa-psk"),
             Protection::NewPassword => Some("sae"),
             Protection::EncryptedOpen => Some("owe"),
-            Protection::None | Protection::Account | Protection::Outdated => None,
+            Protection::Account => Some("wpa-eap"),
+            // The service calls keys without a login that.
+            Protection::Outdated => Some("none"),
+            Protection::None => None,
         }
     }
+}
+
+/// How the name and password of an account travel inside of the protected part.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum AccountMethod {
+    Peap,
+    Ttls,
+}
+
+/// Which networks get to see the password of an account.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum NetworkTrust {
+    /// Networks that a known authority vouches for under a domain, such as `example.edu`.
+    Domain(String),
+    /// Networks with a certificate from a file.
+    Certificate(PathBuf),
+    /// Every network with the same name, even a false one.
+    Anyone,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Account {
+    pub name: String,
+    pub password: String,
+    pub method: AccountMethod,
+    pub trust: NetworkTrust,
+}
+
+/// What the user enters to join a network.
+#[derive(Clone, PartialEq, Eq)]
+pub enum Login {
+    Password(String),
+    Account(Account),
+}
+
+type NewSection<'a> = HashMap<&'a str, Variant<'a>>;
+
+/// Describes an account the way the service keeps it.
+fn account_section(account: &Account) -> NewSection<'_> {
+    let method = match account.method {
+        AccountMethod::Peap => "peap",
+        AccountMethod::Ttls => "ttls",
+    };
+    let mut section = HashMap::from([
+        ("eap", Variant::from(vec![method])),
+        ("identity", Variant::from(account.name.as_str())),
+        ("password", Variant::from(account.password.as_str())),
+        ("phase2-auth", Variant::from("mschapv2")),
+    ]);
+    match &account.trust {
+        NetworkTrust::Domain(domain) => {
+            section.insert("system-ca-certs", Variant::from(true));
+            section.insert("domain-suffix-match", Variant::from(domain.as_str()));
+        }
+        NetworkTrust::Certificate(file) => {
+            // The service wants a link that ends with a zero.
+            let link = [b"file://", file.as_os_str().as_bytes(), b"\0"].concat();
+            section.insert("ca-cert", Variant::from(link));
+        }
+        NetworkTrust::Anyone => {}
+    }
+    section
+}
+
+/// Describes how a network is protected, with everything that is needed to get in.
+fn security_sections<'a>(protection: Protection, login: Option<&'a Login>) -> Vec<(&'a str, NewSection<'a>)> {
+    const WRITTEN_KEY: u32 = 1;
+    let Some(management) = protection.key_management() else {
+        return Vec::new();
+    };
+    let mut security = HashMap::from([("key-mgmt", Variant::from(management))]);
+    let mut sections = Vec::new();
+    match login {
+        Some(Login::Password(key)) if protection == Protection::Outdated => {
+            security.insert("wep-key0", Variant::from(key.as_str()));
+            security.insert("wep-key-type", Variant::from(WRITTEN_KEY));
+        }
+        Some(Login::Password(password)) => {
+            security.insert("psk", Variant::from(password.as_str()));
+        }
+        Some(Login::Account(account)) => sections.push(("802-1x", account_section(account))),
+        None => {}
+    }
+    sections.push(("802-11-wireless-security", security));
+    sections
 }
 
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
@@ -168,8 +241,8 @@ pub struct WifiState {
 pub enum WifiRequest {
     Power(bool),
     Search,
-    /// Joins a network, with a password if it is new.
-    Connect(Network, Option<String>),
+    /// Joins a network, with a login if it is new and protected.
+    Connect(Network, Option<Login>),
     Disconnect,
     Forget(Network),
 }
@@ -292,7 +365,7 @@ async fn is_accepted(bus: &Connection, started: &OwnedObjectPath) -> zbus::Resul
     })
 }
 
-async fn connect(bus: &Connection, network: &Network, password: Option<&str>) -> zbus::Result<()> {
+async fn connect(bus: &Connection, network: &Network, login: Option<&Login>) -> zbus::Result<()> {
     let refused = |reason: &str| zbus::Error::Failure(format!("“{}” {reason}", network.name));
     let Some(card) = card(bus).await? else {
         return Err(refused("cannot be reached without a wireless card."));
@@ -301,15 +374,12 @@ async fn connect(bus: &Connection, network: &Network, password: Option<&str>) ->
     let nothing = OwnedObjectPath::try_from(NO_OBJECT)?;
     let known = known_connections(bus).await?;
     let known = known.into_iter().find(|(ssid, _)| *ssid == network.ssid);
-    if let (Some((_, path)), None) = (&known, password) {
+    if let (Some((_, path)), None) = (&known, login) {
         let started = manager.activate_connection(path, &card, &nothing).await?;
         return match is_accepted(bus, &started).await? {
             true => Ok(()),
             false => Err(refused("did not accept the computer. The password may have changed.")),
         };
-    }
-    if matches!(network.protection, Protection::Account | Protection::Outdated) {
-        return Err(refused("uses a kind of login that is not supported yet."));
     }
     let mut settings = HashMap::from([
         (
@@ -324,13 +394,7 @@ async fn connect(bus: &Connection, network: &Network, password: Option<&str>) ->
             HashMap::from([("ssid", Variant::from(network.ssid.as_slice()))]),
         ),
     ]);
-    if let Some(management) = network.protection.key_management() {
-        let mut security = HashMap::from([("key-mgmt", Variant::from(management))]);
-        if let Some(password) = password {
-            security.insert("psk", Variant::from(password));
-        }
-        settings.insert("802-11-wireless-security", security);
-    }
+    settings.extend(security_sections(network.protection, login));
     let (path, started) = manager.add_and_activate_connection(settings, &card, &nothing).await?;
     let created = KnownConnectionProxy::builder(bus).path(path).build().await?;
     if is_accepted(bus, &started).await? {
@@ -347,7 +411,7 @@ async fn connect(bus: &Connection, network: &Network, password: Option<&str>) ->
     }
     created.delete().await?;
     Err(refused(
-        "did not accept the computer. Check the password and try again.",
+        "did not accept the computer. Check what you entered and try again.",
     ))
 }
 
@@ -390,7 +454,7 @@ impl Service for Wifi {
                 }
                 Ok(())
             }
-            WifiRequest::Connect(network, password) => connect(bus, network, password.as_deref()).await,
+            WifiRequest::Connect(network, login) => connect(bus, network, login.as_ref()).await,
             WifiRequest::Disconnect => match card(bus).await? {
                 Some(card) => DeviceProxy::builder(bus).path(card).build().await?.disconnect().await,
                 None => Ok(()),
@@ -465,7 +529,33 @@ mod tests {
 
     #[test]
     fn passwords_stay_out_of_the_log() {
-        let request = WifiRequest::Connect(network("Home", 1), Some("secret".to_owned()));
+        let request = WifiRequest::Connect(network("Home", 1), Some(Login::Password("secret".to_owned())));
         assert_eq!(format!("{request:?}"), "Connect(Home)");
+    }
+
+    #[test]
+    fn an_account_is_only_shown_to_trusted_networks() {
+        let account = |trust| Account {
+            name: "ada".to_owned(),
+            password: "secret".to_owned(),
+            method: AccountMethod::Peap,
+            trust,
+        };
+        let known = account(NetworkTrust::Domain("example.edu".to_owned()));
+        let known = account_section(&known);
+        assert_eq!(known["system-ca-certs"], Variant::from(true));
+        assert_eq!(known["domain-suffix-match"], Variant::from("example.edu"));
+        let from_file = account(NetworkTrust::Certificate(PathBuf::from("/ca.pem")));
+        let link = Variant::from(b"file:///ca.pem\0".to_vec());
+        assert_eq!(account_section(&from_file)["ca-cert"], link);
+    }
+
+    #[test]
+    fn each_protection_gets_its_own_key() {
+        let login = Login::Password("12345".to_owned());
+        let keys = |protection| security_sections(protection, Some(&login)).remove(0).1;
+        assert!(keys(Protection::Password).contains_key("psk"));
+        assert!(keys(Protection::Outdated).contains_key("wep-key0"));
+        assert!(security_sections(Protection::None, None).is_empty());
     }
 }

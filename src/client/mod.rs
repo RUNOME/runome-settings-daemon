@@ -7,11 +7,14 @@ pub mod date_time;
 pub mod drives;
 pub mod link;
 pub mod network;
+pub mod pairing;
 pub mod permissions;
 pub mod power_mode;
 pub mod settings;
 pub mod sound;
+pub mod users;
 pub mod wifi;
+pub mod wired;
 
 pub use link::{Bus, Service, ServiceLink};
 pub use settings::SettingsLink;

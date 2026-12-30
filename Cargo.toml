@@ -8,17 +8,18 @@ publish = false
 
 [features]
 # What other programs need to follow the settings and devices.
-client = ["dep:async-io", "dep:pulseaudio"]
+client = ["dep:async-io", "dep:pulseaudio", "dep:sha-crypt"]
 
 [dependencies]
 async-io = { version = "2", optional = true }
 futures = "0.3"
 pulseaudio = { version = "0.3.2", optional = true }
 serde = { version = "1", features = ["derive"] }
+sha-crypt = { version = "0.6", features = ["getrandom"], optional = true }
 toml = "1"
 tracing = "0.1"
 tracing-subscriber = { version = "0.3", default-features = false, features = ["env-filter", "fmt"] }
-zbus = "6"
+zbus = "6.10"
 
 [lints.rust]
 unsafe_code = "deny"

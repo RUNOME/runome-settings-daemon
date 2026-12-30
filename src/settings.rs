@@ -92,6 +92,8 @@ pub struct Settings {
     pub has_own_pins: bool,
     /// The names of their desktop entries once the user changed them.
     pub pinned_apps: Vec<String>,
+    /// The desktop entries of applications whose notifications are not shown.
+    pub quiet_apps: Vec<String>,
     /// Whether the overview opens when the pointer touches the top left corner.
     pub has_hot_corner: bool,
     /// Whether windows fill a part of the screen when they are dragged to its edge.
@@ -143,6 +145,7 @@ impl Default for Settings {
             is_dock_on_all_screens: true,
             has_own_pins: false,
             pinned_apps: Vec::new(),
+            quiet_apps: Vec::new(),
             has_hot_corner: true,
             has_active_edges: true,
             has_reduced_motion: false,

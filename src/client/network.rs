@@ -2,7 +2,7 @@
 
 use std::collections::HashMap;
 
-use zbus::{Connection, OwnedObjectPath, Variant};
+use zbus::{Connection, OwnedObjectPath, OwnedVariant, Variant};
 
 use super::link::{Bus, Service};
 
@@ -33,6 +33,26 @@ pub trait NetworkManager {
         device: &OwnedObjectPath,
         specific_object: &OwnedObjectPath,
     ) -> zbus::Result<(OwnedObjectPath, OwnedObjectPath)>;
+    fn deactivate_connection(&self, active: &OwnedObjectPath) -> zbus::Result<()>;
+}
+
+#[zbus::proxy(
+    interface = "org.freedesktop.NetworkManager.Settings",
+    default_service = "org.freedesktop.NetworkManager",
+    default_path = "/org/freedesktop/NetworkManager/Settings"
+)]
+pub trait KnownConnections {
+    fn list_connections(&self) -> zbus::Result<Vec<OwnedObjectPath>>;
+}
+
+#[zbus::proxy(
+    interface = "org.freedesktop.NetworkManager.Settings.Connection",
+    default_service = "org.freedesktop.NetworkManager"
+)]
+pub trait KnownConnection {
+    fn get_settings(&self) -> zbus::Result<HashMap<String, Section>>;
+    fn update(&self, settings: HashMap<String, Section>) -> zbus::Result<()>;
+    fn delete(&self) -> zbus::Result<()>;
 }
 
 #[zbus::proxy(
@@ -53,9 +73,24 @@ trait ActiveConnection {
 pub trait Device {
     #[zbus(property(emits_changed_signal = "false"))]
     fn device_type(&self) -> zbus::Result<u32>;
+    #[zbus(property(emits_changed_signal = "false"))]
+    fn interface(&self) -> zbus::Result<String>;
+    #[zbus(property(emits_changed_signal = "false"))]
+    fn state(&self) -> zbus::Result<u32>;
+    #[zbus(property(emits_changed_signal = "false"))]
+    fn hw_address(&self) -> zbus::Result<String>;
+    #[zbus(property(emits_changed_signal = "false"))]
+    fn ip4_config(&self) -> zbus::Result<OwnedObjectPath>;
+    #[zbus(property(emits_changed_signal = "false"))]
+    fn active_connection(&self) -> zbus::Result<OwnedObjectPath>;
     fn disconnect(&self) -> zbus::Result<()>;
 }
 
+/// A named part of the settings of a connection.
+pub type Section = HashMap<String, OwnedVariant>;
+
+/// Stands for no object in the answers of the service.
+pub const NO_OBJECT: &str = "/";
 pub const WIRELESS_DEVICE: u32 = 2;
 pub const WIRELESS_CONNECTION: &str = "802-11-wireless";
 
