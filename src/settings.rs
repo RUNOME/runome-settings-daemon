@@ -2,6 +2,7 @@
 
 use std::{
     env, fs, io,
+    ops::RangeInclusive,
     path::{Path, PathBuf},
     time::Duration,
 };
@@ -42,6 +43,60 @@ pub fn hour_text(hour: u8, is_24h: bool) -> String {
     format!("{shown}:00 {half}")
 }
 
+/// The time a key is held before it repeats, and the time between two repeats.
+pub const KEY_DELAY_RANGE_MS: RangeInclusive<u32> = 100..=2000;
+pub const KEY_INTERVAL_RANGE_MS: RangeInclusive<u32> = 10..=250;
+const DEFAULT_KEY_DELAY_MS: u32 = 500;
+const DEFAULT_KEY_INTERVAL_MS: u32 = 33;
+
+/// The color that marks what is selected or switched on.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum AccentColor {
+    #[default]
+    Rust,
+    Orange,
+    Yellow,
+    Green,
+    Teal,
+    Blue,
+    Purple,
+    Pink,
+    Red,
+    Slate,
+}
+
+impl AccentColor {
+    pub const ALL: [Self; 10] = [
+        Self::Rust,
+        Self::Orange,
+        Self::Yellow,
+        Self::Green,
+        Self::Teal,
+        Self::Blue,
+        Self::Purple,
+        Self::Pink,
+        Self::Red,
+        Self::Slate,
+    ];
+
+    /// Returns red, green and blue.
+    pub fn channels(self) -> [u8; 3] {
+        match self {
+            Self::Rust => [0xc4, 0x54, 0x1a],
+            Self::Orange => [0xed, 0x5b, 0x00],
+            Self::Yellow => [0xc8, 0x88, 0x00],
+            Self::Green => [0x3a, 0x94, 0x4a],
+            Self::Teal => [0x21, 0x90, 0xa4],
+            Self::Blue => [0x35, 0x84, 0xe4],
+            Self::Purple => [0x91, 0x41, 0xac],
+            Self::Pink => [0xd5, 0x61, 0x99],
+            Self::Red => [0xe6, 0x2d, 0x42],
+            Self::Slate => [0x6f, 0x83, 0x96],
+        }
+    }
+}
+
 /// Where the bar with the applications is.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "kebab-case")]
@@ -58,21 +113,45 @@ pub enum DockPlace {
 #[serde(default)]
 pub struct Settings {
     pub is_dark: bool,
+    pub accent: AccentColor,
     /// Minutes without input until the screen locks, or 0 for never.
     pub lock_after_minutes: u32,
     /// Minutes without input until the computer sleeps, or 0 for never.
     pub suspend_after_minutes: u32,
+    /// The same while the computer runs on its battery.
+    pub suspend_on_battery_minutes: u32,
+    /// Whether the top bar shows the charge as a number.
+    pub has_battery_percentage: bool,
     /// A picture file, or nothing for the plain background.
     pub wallpaper: String,
     /// Whether notifications stay in the list without appearing on the screen.
     pub is_do_not_disturb: bool,
     /// The size of everything on the screen in percent, or 0 for what fits the screen.
     pub scale_percent: u32,
-    /// The pointer speed from -100 to 100.
+    /// The speed of the pointer with a mouse, from -100 to 100.
     pub pointer_speed: i32,
+    /// Whether the pointer goes further when the mouse moves faster.
+    pub has_mouse_acceleration: bool,
+    /// Whether content follows the wheel of a mouse.
+    pub has_mouse_natural_scrolling: bool,
+    /// Whether the right button is the main one.
+    pub is_left_handed: bool,
+    pub is_touchpad_on: bool,
+    /// Whether the touchpad rests while a mouse is connected.
+    pub is_touchpad_off_with_mouse: bool,
+    pub is_touchpad_off_while_typing: bool,
+    /// The speed of the pointer with a touchpad, from -100 to 100.
+    pub touchpad_speed: i32,
     /// Whether content follows the fingers on a touchpad.
     pub has_natural_scrolling: bool,
+    /// Whether one finger at the edge of a touchpad scrolls instead of two anywhere.
+    pub has_edge_scrolling: bool,
     pub has_tap_to_click: bool,
+    /// Whether the lower right corner of a touchpad is the right button, instead of a press with two fingers.
+    pub has_corner_click: bool,
+    pub has_key_repeat: bool,
+    pub key_repeat_delay_ms: u32,
+    pub key_repeat_interval_ms: u32,
     /// A layout such as `de` or `us(intl)`, or nothing for the one of the computer.
     pub keyboard_layout: String,
     /// The name of the desktop entry of the input method, or nothing for none.
@@ -127,14 +206,29 @@ impl Default for Settings {
     fn default() -> Self {
         Self {
             is_dark: true,
+            accent: AccentColor::default(),
             lock_after_minutes: DEFAULT_LOCK_MINUTES,
             suspend_after_minutes: 0,
+            suspend_on_battery_minutes: 0,
+            has_battery_percentage: false,
             wallpaper: String::new(),
             is_do_not_disturb: false,
             scale_percent: 0,
             pointer_speed: 0,
+            has_mouse_acceleration: true,
+            has_mouse_natural_scrolling: false,
+            is_left_handed: false,
+            is_touchpad_on: true,
+            is_touchpad_off_with_mouse: false,
+            is_touchpad_off_while_typing: true,
+            touchpad_speed: 0,
             has_natural_scrolling: true,
+            has_edge_scrolling: false,
             has_tap_to_click: true,
+            has_corner_click: false,
+            has_key_repeat: true,
+            key_repeat_delay_ms: DEFAULT_KEY_DELAY_MS,
+            key_repeat_interval_ms: DEFAULT_KEY_INTERVAL_MS,
             keyboard_layout: String::new(),
             input_method: String::new(),
             has_screen_keyboard: false,
@@ -192,8 +286,12 @@ impl Settings {
     }
 
     /// Returns how long nobody uses the computer before it sleeps, or nothing for never.
-    pub fn suspend_after(&self) -> Option<Duration> {
-        minutes(self.suspend_after_minutes)
+    pub fn suspend_after(&self, is_on_battery: bool) -> Option<Duration> {
+        minutes(if is_on_battery {
+            self.suspend_on_battery_minutes
+        } else {
+            self.suspend_after_minutes
+        })
     }
 
     pub fn wallpaper_file(&self) -> Option<&Path> {
@@ -219,7 +317,12 @@ impl Settings {
     /// Says which value cannot be used.
     fn check(&self) -> Result<(), String> {
         let is_scale = |percent| (MIN_SCALE_PERCENT..=MAX_SCALE_PERCENT).contains(&percent);
-        if self.lock_after_minutes > MAX_MINUTES || self.suspend_after_minutes > MAX_MINUTES {
+        let is_speed = |speed| (-MAX_POINTER_SPEED..=MAX_POINTER_SPEED).contains(&speed);
+        let longest_minutes = self
+            .lock_after_minutes
+            .max(self.suspend_after_minutes)
+            .max(self.suspend_on_battery_minutes);
+        if longest_minutes > MAX_MINUTES {
             Err(format!("a time must be from 0 to {MAX_MINUTES} minutes"))
         } else if !self.wallpaper.is_empty() && !self.wallpaper.starts_with('/') {
             Err("the wallpaper needs a full path".to_owned())
@@ -227,9 +330,15 @@ impl Settings {
             Err(format!(
                 "the scale must be 0 or from {MIN_SCALE_PERCENT} to {MAX_SCALE_PERCENT}"
             ))
-        } else if !(-MAX_POINTER_SPEED..=MAX_POINTER_SPEED).contains(&self.pointer_speed) {
+        } else if !is_speed(self.pointer_speed) || !is_speed(self.touchpad_speed) {
             Err(format!(
                 "the pointer speed must be from -{MAX_POINTER_SPEED} to {MAX_POINTER_SPEED}"
+            ))
+        } else if !KEY_DELAY_RANGE_MS.contains(&self.key_repeat_delay_ms)
+            || !KEY_INTERVAL_RANGE_MS.contains(&self.key_repeat_interval_ms)
+        {
+            Err(format!(
+                "keys must repeat after {KEY_DELAY_RANGE_MS:?} and every {KEY_INTERVAL_RANGE_MS:?} milliseconds"
             ))
         } else if layout_parts(&self.keyboard_layout).is_none() {
             Err("the keyboard layout must look like de or us(intl)".to_owned())
@@ -398,6 +507,9 @@ mod tests {
             "lock_after_minutes = 100000",
             "scale_percent = 20",
             "pointer_speed = 101",
+            "touchpad_speed = -101",
+            "key_repeat_interval_ms = 0",
+            "accent = \"beige\"",
             "wallpaper = \"sea.jpg\"",
             "night_light_kelvin = 100",
             "night_light_end_hour = 24",

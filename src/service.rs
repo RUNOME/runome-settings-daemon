@@ -9,15 +9,13 @@ use std::{
 use tracing::{error, info};
 use zbus::{ObjectServer, OwnedVariant, Variant, fdo, object_server::SignalEmitter};
 
-use runome_settings_daemon::Settings;
+use runome_settings_daemon::{Settings, settings::AccentColor};
 
 pub const PORTAL_PATH: &str = "/org/freedesktop/portal/desktop";
 const APPEARANCE: &str = "org.freedesktop.appearance";
 const COLOR_SCHEME: &str = "color-scheme";
 const ACCENT_COLOR: &str = "accent-color";
 const REDUCED_MOTION: &str = "reduced-motion";
-/// The rust color of the desktop, as red, green and blue.
-const ACCENT_CHANNELS: [u8; 3] = [0xc4, 0x54, 0x1a];
 const PREFER_DARK: u32 = 1;
 const PREFER_LIGHT: u32 = 2;
 
@@ -87,14 +85,18 @@ impl DesktopInterface {
         #[zbus(signal_emitter)] emitter: SignalEmitter<'_>,
         #[zbus(object_server)] server: &ObjectServer,
     ) -> fdo::Result<()> {
-        let old_scheme = self.0.color_scheme();
+        let (old_scheme, old_accent) = (self.0.color_scheme(), self.0.settings().accent);
         if !self.0.change(lines)? {
             return Ok(());
         }
         self.settings_changed(&emitter).await?;
-        let scheme = self.0.color_scheme();
+        let (scheme, new_accent) = (self.0.color_scheme(), self.0.settings().accent);
+        let portal = server.interface::<_, PortalInterface>(PORTAL_PATH).await?;
+        if new_accent != old_accent {
+            let value = accent(new_accent)?.into();
+            PortalInterface::setting_changed(portal.signal_emitter(), APPEARANCE, ACCENT_COLOR, value).await?;
+        }
         if scheme != old_scheme {
-            let portal = server.interface::<_, PortalInterface>(PORTAL_PATH).await?;
             let value = Variant::from(scheme);
             PortalInterface::setting_changed(portal.signal_emitter(), APPEARANCE, COLOR_SCHEME, value).await?;
         }
@@ -103,8 +105,8 @@ impl DesktopInterface {
 }
 
 /// Returns the accent the way other programs expect it, as shares from 0 to 1.
-fn accent() -> fdo::Result<OwnedVariant> {
-    let [red, green, blue] = ACCENT_CHANNELS.map(|channel| f64::from(channel) / f64::from(u8::MAX));
+fn accent(color: AccentColor) -> fdo::Result<OwnedVariant> {
+    let [red, green, blue] = color.channels().map(|channel| f64::from(channel) / f64::from(u8::MAX));
     let value = Variant::from((red, green, blue)).try_to_owned();
     value.map_err(|error| fdo::Error::Failed(error.to_string()))
 }
@@ -134,7 +136,7 @@ impl PortalInterface {
                 APPEARANCE,
                 HashMap::from([
                     (COLOR_SCHEME, scheme),
-                    (ACCENT_COLOR, accent()?),
+                    (ACCENT_COLOR, accent(self.0.settings().accent)?),
                     (REDUCED_MOTION, OwnedVariant::from(self.0.reduced_motion())),
                 ]),
             );
@@ -145,7 +147,7 @@ impl PortalInterface {
     fn read(&self, namespace: &str, key: &str) -> fdo::Result<OwnedVariant> {
         match (namespace, key) {
             (APPEARANCE, COLOR_SCHEME) => Ok(OwnedVariant::from(self.0.color_scheme())),
-            (APPEARANCE, ACCENT_COLOR) => accent(),
+            (APPEARANCE, ACCENT_COLOR) => accent(self.0.settings().accent),
             (APPEARANCE, REDUCED_MOTION) => Ok(OwnedVariant::from(self.0.reduced_motion())),
             _ => Err(fdo::Error::Failed(format!("there is no setting {key} in {namespace}"))),
         }
@@ -181,7 +183,7 @@ mod tests {
 
     #[test]
     fn the_accent_has_the_form_other_programs_read() {
-        let accent = accent().expect("the color is a plain value");
+        let accent = accent(AccentColor::Rust).expect("the color is a plain value");
         assert_eq!(accent.value_signature().to_string(), "(ddd)");
     }
 
