@@ -15,6 +15,7 @@ pub const PORTAL_PATH: &str = "/org/freedesktop/portal/desktop";
 const APPEARANCE: &str = "org.freedesktop.appearance";
 const COLOR_SCHEME: &str = "color-scheme";
 const ACCENT_COLOR: &str = "accent-color";
+const REDUCED_MOTION: &str = "reduced-motion";
 /// The rust color of the desktop, as red, green and blue.
 const ACCENT_CHANNELS: [u8; 3] = [0xc4, 0x54, 0x1a];
 const PREFER_DARK: u32 = 1;
@@ -52,6 +53,11 @@ impl Store {
         info!(?changed, "Changed the settings");
         *settings = changed;
         Ok(true)
+    }
+
+    /// Returns 1 if programs should move as little as possible.
+    fn reduced_motion(&self) -> u32 {
+        u32::from(self.settings().has_reduced_motion)
     }
 
     fn color_scheme(&self) -> u32 {
@@ -126,7 +132,11 @@ impl PortalInterface {
             let scheme = OwnedVariant::from(self.0.color_scheme());
             found.insert(
                 APPEARANCE,
-                HashMap::from([(COLOR_SCHEME, scheme), (ACCENT_COLOR, accent()?)]),
+                HashMap::from([
+                    (COLOR_SCHEME, scheme),
+                    (ACCENT_COLOR, accent()?),
+                    (REDUCED_MOTION, OwnedVariant::from(self.0.reduced_motion())),
+                ]),
             );
         }
         Ok(found)
@@ -136,6 +146,7 @@ impl PortalInterface {
         match (namespace, key) {
             (APPEARANCE, COLOR_SCHEME) => Ok(OwnedVariant::from(self.0.color_scheme())),
             (APPEARANCE, ACCENT_COLOR) => accent(),
+            (APPEARANCE, REDUCED_MOTION) => Ok(OwnedVariant::from(self.0.reduced_motion())),
             _ => Err(fdo::Error::Failed(format!("there is no setting {key} in {namespace}"))),
         }
     }

@@ -23,6 +23,25 @@ pub const MIN_DOCK_ICON_SIZE: u32 = 24;
 pub const MAX_DOCK_ICON_SIZE: u32 = 64;
 const DEFAULT_DOCK_ICON_SIZE: u32 = 48;
 
+/// The warmest and the coldest color of the screen at night.
+pub const MIN_WARMTH_KELVIN: u32 = 1700;
+pub const MAX_WARMTH_KELVIN: u32 = 4700;
+const DEFAULT_WARMTH_KELVIN: u32 = 2700;
+const DEFAULT_NIGHT_START_HOUR: u8 = 20;
+const DEFAULT_NIGHT_END_HOUR: u8 = 6;
+pub const HOURS_PER_DAY: u8 = 24;
+
+/// Writes a full hour the way the clock does.
+pub fn hour_text(hour: u8, is_24h: bool) -> String {
+    const NOON: u8 = 12;
+    if is_24h {
+        return format!("{hour}:00");
+    }
+    let half = if hour < NOON { "AM" } else { "PM" };
+    let shown = if hour.is_multiple_of(NOON) { NOON } else { hour % NOON };
+    format!("{shown}:00 {half}")
+}
+
 /// Where the bar with the applications is.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "kebab-case")]
@@ -71,6 +90,20 @@ pub struct Settings {
     pub has_own_pins: bool,
     /// The names of their desktop entries once the user changed them.
     pub pinned_apps: Vec<String>,
+    /// Whether the overview opens when the pointer touches the top left corner.
+    pub has_hot_corner: bool,
+    /// Whether windows fill a part of the screen when they are dragged to its edge.
+    pub has_active_edges: bool,
+    /// Whether things change at once instead of moving.
+    pub has_reduced_motion: bool,
+    pub is_clock_24h: bool,
+    pub has_clock_weekday: bool,
+    pub has_clock_seconds: bool,
+    /// Whether the screen gets warmer colors in the evening.
+    pub has_night_light: bool,
+    pub night_light_kelvin: u32,
+    pub night_light_start_hour: u8,
+    pub night_light_end_hour: u8,
     /// Choices for single screens, which come last because the file format wants tables there.
     pub screens: Vec<ScreenSettings>,
 }
@@ -96,6 +129,16 @@ impl Default for Settings {
             is_dock_auto_hidden: false,
             has_own_pins: false,
             pinned_apps: Vec::new(),
+            has_hot_corner: true,
+            has_active_edges: true,
+            has_reduced_motion: false,
+            is_clock_24h: false,
+            has_clock_weekday: false,
+            has_clock_seconds: false,
+            has_night_light: false,
+            night_light_kelvin: DEFAULT_WARMTH_KELVIN,
+            night_light_start_hour: DEFAULT_NIGHT_START_HOUR,
+            night_light_end_hour: DEFAULT_NIGHT_END_HOUR,
             screens: Vec::new(),
         }
     }
@@ -133,6 +176,17 @@ impl Settings {
         (!self.wallpaper.is_empty()).then(|| Path::new(&self.wallpaper))
     }
 
+    /// Returns the color of the screen at an hour, or nothing for the usual one.
+    pub fn warmth_at(&self, hour: u8) -> Option<u32> {
+        let (start, end) = (self.night_light_start_hour, self.night_light_end_hour);
+        let is_night = if start <= end {
+            (start..end).contains(&hour)
+        } else {
+            hour >= start || hour < end
+        };
+        (self.has_night_light && is_night).then_some(self.night_light_kelvin)
+    }
+
     /// Returns the chosen size of everything on the screen, or nothing for what fits the screen.
     pub fn scale(&self) -> Option<f64> {
         const WHOLE_PERCENT: f64 = 100.0;
@@ -160,6 +214,12 @@ impl Settings {
             Err(format!(
                 "the dock icons must be from {MIN_DOCK_ICON_SIZE} to {MAX_DOCK_ICON_SIZE}"
             ))
+        } else if !(MIN_WARMTH_KELVIN..=MAX_WARMTH_KELVIN).contains(&self.night_light_kelvin) {
+            Err(format!(
+                "the night light must be from {MIN_WARMTH_KELVIN} to {MAX_WARMTH_KELVIN} kelvin"
+            ))
+        } else if self.night_light_start_hour.max(self.night_light_end_hour) >= HOURS_PER_DAY {
+            Err("the night light must start and end at an hour from 0 to 23".to_owned())
         } else if self.input_method.contains('/') {
             Err("the input method must be the name of a desktop entry, not a path".to_owned())
         } else {
@@ -316,6 +376,8 @@ mod tests {
             "scale_percent = 20",
             "pointer_speed = 101",
             "wallpaper = \"sea.jpg\"",
+            "night_light_kelvin = 100",
+            "night_light_end_hour = 24",
             "keyboard_layout = \"us;rm\"",
             "keyboard_layout = \"us(intl\"",
             "input_method = \"/tmp/evil\"",
@@ -325,6 +387,30 @@ mod tests {
         for lines in refused {
             assert!(Settings::default().with_changes(lines).is_err(), "{lines}");
         }
+    }
+
+    #[test]
+    fn nights_go_past_midnight() {
+        let mut settings = Settings {
+            has_night_light: true,
+            ..Settings::default()
+        };
+        let warm_hours = |settings: &Settings| {
+            (0..HOURS_PER_DAY)
+                .filter(|hour| settings.warmth_at(*hour).is_some())
+                .count()
+        };
+        assert_eq!(warm_hours(&settings), 10);
+        assert!(settings.warmth_at(23).is_some() && settings.warmth_at(6).is_none());
+        settings.night_light_start_hour = 1;
+        assert_eq!(warm_hours(&settings), 5);
+        settings.has_night_light = false;
+        assert_eq!(warm_hours(&settings), 0);
+        assert_eq!(
+            [0, 9, 12, 20].map(|hour| hour_text(hour, false)),
+            ["12:00 AM", "9:00 AM", "12:00 PM", "8:00 PM"]
+        );
+        assert_eq!(hour_text(20, true), "20:00");
     }
 
     #[test]
