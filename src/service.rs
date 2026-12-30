@@ -7,7 +7,7 @@ use std::{
 };
 
 use tracing::{error, info};
-use zbus::{ObjectServer, OwnedVariant, Variant, fdo, object_server::SignalEmitter};
+use zbus::{ObjectServer, OwnedVariant, Str, Variant, fdo, object_server::SignalEmitter};
 
 use runome_settings_daemon::{Settings, settings::AccentColor};
 
@@ -16,6 +16,9 @@ const APPEARANCE: &str = "org.freedesktop.appearance";
 const COLOR_SCHEME: &str = "color-scheme";
 const ACCENT_COLOR: &str = "accent-color";
 const REDUCED_MOTION: &str = "reduced-motion";
+/// Where GTK programs look for the buttons of their title bars.
+const WINDOW_BUTTONS: (&str, &str) = ("org.gnome.desktop.wm.preferences", "button-layout");
+const WINDOW_BUTTON_LAYOUT: &str = "appmenu:minimize,maximize,close";
 const PREFER_DARK: u32 = 1;
 const PREFER_LIGHT: u32 = 2;
 
@@ -141,6 +144,10 @@ impl PortalInterface {
                 ]),
             );
         }
+        if is_wanted(&namespaces, WINDOW_BUTTONS.0) {
+            let layout = OwnedVariant::from(Str::from_static(WINDOW_BUTTON_LAYOUT));
+            found.insert(WINDOW_BUTTONS.0, HashMap::from([(WINDOW_BUTTONS.1, layout)]));
+        }
         Ok(found)
     }
 
@@ -149,6 +156,7 @@ impl PortalInterface {
             (APPEARANCE, COLOR_SCHEME) => Ok(OwnedVariant::from(self.0.color_scheme())),
             (APPEARANCE, ACCENT_COLOR) => accent(self.0.settings().accent),
             (APPEARANCE, REDUCED_MOTION) => Ok(OwnedVariant::from(self.0.reduced_motion())),
+            WINDOW_BUTTONS => Ok(OwnedVariant::from(Str::from_static(WINDOW_BUTTON_LAYOUT))),
             _ => Err(fdo::Error::Failed(format!("there is no setting {key} in {namespace}"))),
         }
     }

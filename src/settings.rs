@@ -154,6 +154,8 @@ pub struct Settings {
     pub key_repeat_interval_ms: u32,
     /// A layout such as `de` or `us(intl)`, or nothing for the one of the computer.
     pub keyboard_layout: String,
+    /// The layouts that a shortcut goes through, which is empty while there is only one.
+    pub keyboard_layouts: Vec<String>,
     /// The name of the desktop entry of the input method, or nothing for none.
     pub input_method: String,
     /// Whether the keyboard on the screen appears for every text, and not only after a touch.
@@ -187,6 +189,8 @@ pub struct Settings {
     pub night_light_kelvin: u32,
     pub night_light_start_hour: u8,
     pub night_light_end_hour: u8,
+    /// Whether all screens show the same.
+    pub is_mirroring: bool,
     /// Groups of applications in the grid, which come late because the file format wants tables there.
     pub app_folders: Vec<AppFolder>,
     /// Choices for single screens, which come last because the file format wants tables there.
@@ -230,6 +234,7 @@ impl Default for Settings {
             key_repeat_delay_ms: DEFAULT_KEY_DELAY_MS,
             key_repeat_interval_ms: DEFAULT_KEY_INTERVAL_MS,
             keyboard_layout: String::new(),
+            keyboard_layouts: Vec::new(),
             input_method: String::new(),
             has_screen_keyboard: false,
             dock_place: DockPlace::default(),
@@ -251,6 +256,7 @@ impl Default for Settings {
             night_light_start_hour: DEFAULT_NIGHT_START_HOUR,
             night_light_end_hour: DEFAULT_NIGHT_END_HOUR,
             app_folders: Vec::new(),
+            is_mirroring: false,
             screens: Vec::new(),
         }
     }
@@ -280,6 +286,37 @@ pub fn layout_parts(layout: &str) -> Option<(&str, &str)> {
 }
 
 impl Settings {
+    /// Returns every keyboard layout to choose from, with the one in use.
+    pub fn layouts(&self) -> Vec<String> {
+        let mut layouts = self.keyboard_layouts.clone();
+        if !layouts.contains(&self.keyboard_layout) {
+            layouts.insert(0, self.keyboard_layout.clone());
+        }
+        layouts
+    }
+
+    /// Adds a keyboard layout to the ones to choose from.
+    pub fn add_layout(&mut self, layout: &str) {
+        let mut layouts = self.layouts();
+        if !layouts.iter().any(|known| known == layout) {
+            layouts.push(layout.to_owned());
+            self.keyboard_layouts = layouts;
+        }
+    }
+
+    /// Takes a keyboard layout away, unless it is the last one.
+    pub fn remove_layout(&mut self, layout: &str) {
+        let mut layouts = self.layouts();
+        layouts.retain(|known| known != layout);
+        let Some(first) = layouts.first() else {
+            return;
+        };
+        if self.keyboard_layout == layout {
+            self.keyboard_layout.clone_from(first);
+        }
+        self.keyboard_layouts = if layouts.len() > 1 { layouts } else { Vec::new() };
+    }
+
     /// Returns how long nobody uses the computer before the screen locks, or nothing for never.
     pub fn lock_after(&self) -> Option<Duration> {
         minutes(self.lock_after_minutes)
@@ -340,7 +377,7 @@ impl Settings {
             Err(format!(
                 "keys must repeat after {KEY_DELAY_RANGE_MS:?} and every {KEY_INTERVAL_RANGE_MS:?} milliseconds"
             ))
-        } else if layout_parts(&self.keyboard_layout).is_none() {
+        } else if self.layouts().iter().any(|layout| layout_parts(layout).is_none()) {
             Err("the keyboard layout must look like de or us(intl)".to_owned())
         } else if !(MIN_DOCK_ICON_SIZE..=MAX_DOCK_ICON_SIZE).contains(&self.dock_icon_size) {
             Err(format!(
@@ -446,6 +483,24 @@ mod tests {
                 eprintln!("The test folder stays: {error}");
             }
         }
+    }
+
+    #[test]
+    fn keyboard_layouts_come_and_go_with_one_always_left() {
+        let mut settings = Settings::default();
+        assert_eq!(settings.layouts(), [""]);
+        settings.add_layout("de");
+        settings.add_layout("us(intl)");
+        settings.add_layout("de");
+        assert_eq!(settings.layouts(), ["", "de", "us(intl)"]);
+        settings.keyboard_layout = "de".to_owned();
+        assert_eq!(settings.layouts(), ["", "de", "us(intl)"], "the order stays");
+        settings.remove_layout("de");
+        assert_eq!(settings.keyboard_layout, "", "the first one replaces the one in use");
+        settings.remove_layout("us(intl)");
+        assert!(settings.keyboard_layouts.is_empty());
+        settings.remove_layout("");
+        assert_eq!(settings.layouts(), [""]);
     }
 
     #[test]
