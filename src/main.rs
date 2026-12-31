@@ -6,7 +6,7 @@ mod privacy;
 mod service;
 mod tidy;
 
-use std::{pin::pin, process::ExitCode, sync::Arc};
+use std::{env, pin::pin, process::ExitCode, sync::Arc};
 
 use futures::future::select;
 use runome_settings_daemon::{SETTINGS_NAME, SETTINGS_PATH, Settings, settings::settings_file};
@@ -50,7 +50,21 @@ async fn run() -> Result<(), Box<dyn std::error::Error>> {
     Ok(())
 }
 
+const HELP: &str = "runome-settings-daemon, keeps the settings of the RUNOME desktop
+
+Usage: runome-settings-daemon [--help]
+
+The session starts this program, which runs until the session ends.";
+
 fn main() -> ExitCode {
+    if let Some(option) = env::args().nth(1) {
+        if option == "--help" {
+            println!("{HELP}");
+            return ExitCode::SUCCESS;
+        }
+        eprintln!("Unknown option {option}, see --help");
+        return ExitCode::FAILURE;
+    }
     let filter = EnvFilter::try_from_env("RUNOME_LOG").unwrap_or_else(|_| EnvFilter::new("info"));
     tracing_subscriber::fmt()
         .with_env_filter(filter)
