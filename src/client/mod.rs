@@ -13,9 +13,11 @@ pub mod permissions;
 pub mod power_mode;
 pub mod settings;
 pub mod sound;
+pub mod tunnels;
 pub mod users;
 pub mod wifi;
 pub mod wired;
+pub mod wireguard;
 
 pub use link::{Bus, Service, ServiceLink};
 pub use settings::SettingsLink;

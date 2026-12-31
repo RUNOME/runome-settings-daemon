@@ -21,6 +21,10 @@ tracing = "0.1"
 tracing-subscriber = { version = "0.3", default-features = false, features = ["env-filter", "fmt"] }
 zbus = "6.10"
 
+[dev-dependencies]
+# Connects two programs of a test without a bus.
+zbus = { version = "6.10", features = ["p2p"] }
+
 [lints.rust]
 unsafe_code = "deny"
 unused_must_use = "deny"

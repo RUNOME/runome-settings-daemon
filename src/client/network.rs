@@ -43,6 +43,7 @@ pub trait NetworkManager {
 )]
 pub trait KnownConnections {
     fn list_connections(&self) -> zbus::Result<Vec<OwnedObjectPath>>;
+    fn add_connection(&self, settings: HashMap<&str, HashMap<&str, Variant<'_>>>) -> zbus::Result<OwnedObjectPath>;
 }
 
 #[zbus::proxy(

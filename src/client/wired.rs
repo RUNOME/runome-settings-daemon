@@ -1,4 +1,4 @@
-//! Wired networks and tunnels to other networks, as managed by NetworkManager.
+//! Wired networks, as managed by NetworkManager.
 
 use std::{collections::HashMap, net::Ipv4Addr};
 
@@ -6,12 +6,12 @@ use zbus::{Connection, OwnedObjectPath, OwnedVariant, Variant};
 
 use super::{
     link::{Bus, Service},
-    network::{DeviceProxy, KnownConnectionProxy, KnownConnectionsProxy, NO_OBJECT, NetworkManagerProxy, Section},
+    network::{DeviceProxy, KnownConnectionProxy, NO_OBJECT, NetworkManagerProxy, Section},
+    tunnels::text,
 };
 
 const WIRED_DEVICE: u32 = 1;
 const DEVICE_CONNECTED: u32 = 100;
-const TUNNEL_KINDS: [&str; 2] = ["vpn", "wireguard"];
 const ADDRESS_SECTION: &str = "ipv4";
 /// Everything in the settings of a connection that a new address replaces.
 const ADDRESS_KEYS: [&str; 7] = [
@@ -53,7 +53,7 @@ trait AddressConfig {
     interface = "org.freedesktop.NetworkManager.Connection.Active",
     default_service = "org.freedesktop.NetworkManager"
 )]
-trait UsedConnection {
+pub(super) trait UsedConnection {
     #[zbus(property(emits_changed_signal = "false"))]
     fn connection(&self) -> zbus::Result<OwnedObjectPath>;
 }
@@ -87,25 +87,11 @@ pub struct WiredDevice {
     pub is_manual: bool,
 }
 
-/// A connection to a network behind another one.
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub struct Tunnel {
-    path: OwnedObjectPath,
-    /// The running connection.
-    active: Option<OwnedObjectPath>,
-    pub name: String,
-}
-
-impl Tunnel {
-    pub fn is_on(&self) -> bool {
-        self.active.is_some()
-    }
-}
-
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct WiredState {
+    /// Whether NetworkManager runs, without which nothing is known.
+    pub is_running: bool,
     pub devices: Vec<WiredDevice>,
-    pub tunnels: Vec<Tunnel>,
 }
 
 #[derive(Clone, Debug)]
@@ -114,14 +100,9 @@ pub enum WiredRequest {
     Disconnect(WiredDevice),
     /// Uses an address, or the one that the network gives when there is none.
     SetAddress(WiredDevice, Option<ManualAddress>),
-    Tunnel(Tunnel, bool),
 }
 
 pub struct Wired;
-
-fn text(section: &Section, name: &str) -> Option<String> {
-    section.get(name)?.downcast_ref::<String>().ok()
-}
 
 /// Returns an address with its network bits from what the service lists.
 fn address_text(entry: &Section) -> Option<String> {
@@ -170,34 +151,6 @@ async fn read_device(bus: &Connection, path: OwnedObjectPath) -> zbus::Result<Op
         read.connection = Some(connection);
     }
     Ok(Some(WiredDevice { path, ..read }))
-}
-
-async fn read_tunnels(bus: &Connection, manager: &NetworkManagerProxy<'_>) -> zbus::Result<Vec<Tunnel>> {
-    let mut running = Vec::new();
-    for path in manager.active_connections().await? {
-        let active = UsedConnectionProxy::builder(bus).path(&path).build().await?;
-        running.push((active.connection().await?, path));
-    }
-    let mut tunnels = Vec::new();
-    for path in KnownConnectionsProxy::new(bus).await?.list_connections().await? {
-        let connection = KnownConnectionProxy::builder(bus).path(&path).build().await?;
-        let Ok(settings) = connection.get_settings().await else {
-            continue;
-        };
-        let Some(about) = settings.get("connection") else {
-            continue;
-        };
-        if text(about, "type").is_some_and(|kind| TUNNEL_KINDS.contains(&kind.as_str())) {
-            let active = running.iter().find(|(connection, _)| *connection == path);
-            tunnels.push(Tunnel {
-                active: active.map(|(_, active)| active.clone()),
-                name: text(about, "id").unwrap_or_default(),
-                path,
-            });
-        }
-    }
-    tunnels.sort_by_key(|tunnel| tunnel.name.to_lowercase());
-    Ok(tunnels)
 }
 
 /// Writes an address the way the service keeps it, and leaves everything else in the section.
@@ -258,8 +211,8 @@ impl Service for Wired {
             devices.extend(read_device(bus, path).await?);
         }
         Ok(WiredState {
+            is_running: true,
             devices,
-            tunnels: read_tunnels(bus, &manager).await?,
         })
     }
 
@@ -277,14 +230,6 @@ impl Service for Wired {
                 device.disconnect().await
             }
             WiredRequest::SetAddress(device, address) => set_address(bus, device, address.as_ref()).await,
-            WiredRequest::Tunnel(tunnel, true) => {
-                let started = manager.activate_connection(&tunnel.path, &nothing, &nothing).await;
-                started.map(drop)
-            }
-            WiredRequest::Tunnel(tunnel, false) => match &tunnel.active {
-                Some(active) => manager.deactivate_connection(active).await,
-                None => Ok(()),
-            },
         }
     }
 }

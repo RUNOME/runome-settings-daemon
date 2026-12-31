@@ -3,14 +3,14 @@
 use std::{
     future::Future,
     io,
-    num::NonZeroUsize,
     sync::mpsc::{Receiver, Sender, channel},
     thread,
 };
 
 use futures::{
-    FutureExt, StreamExt,
-    channel::mpsc::{UnboundedReceiver, UnboundedSender, unbounded},
+    FutureExt, Stream, StreamExt,
+    channel::mpsc::{self, UnboundedReceiver, UnboundedSender, unbounded},
+    future::{Either, select},
     stream::select_all,
 };
 use tracing::{debug, warn};
@@ -154,22 +154,58 @@ async fn read_if_running<S: Service>(bus: &Connection, names: &DBusProxy<'_>) ->
     }))
 }
 
+/// Notes once that something changed, however many signals say so.
+///
+/// Its work goes on beside everything else, because a connection with too many signals delivers no answers.
+fn note_changes(signals: impl Stream) -> (impl Future<Output = ()>, mpsc::Receiver<()>) {
+    /// The channel adds a place for its sender, so one note fits.
+    const EXTRA_PLACES: usize = 0;
+    let (mut notes, changes) = mpsc::channel(EXTRA_PLACES);
+    let take_in = signals.for_each(move |_| {
+        // A note that is not read yet stands for this signal too.
+        let _ = notes.try_send(());
+        std::future::ready(())
+    });
+    (take_in, changes)
+}
+
+/// Works while signals are noted at the same time.
+async fn beside<T>(take_in: impl Future<Output = ()>, work: impl Future<Output = T>) -> T {
+    match select(Box::pin(work), Box::pin(take_in)).await {
+        Either::Left((result, _)) => result,
+        Either::Right(((), work)) => work.await,
+    }
+}
+
 async fn follow<S: Service>(
     bus: &Connection,
     requests: UnboundedReceiver<S::Request>,
     reports: &Sender<Report<S::State>>,
     wake: impl Fn(),
 ) -> zbus::Result<()> {
-    const MAX_WAITING_SIGNALS: NonZeroUsize = NonZeroUsize::new(64).unwrap();
     let mut rule = MatchRule::builder().msg_type(Type::Signal).sender(S::BUS_NAME);
     if let Some(path) = S::WATCHED_PATH {
         rule = rule.path(path);
     }
-    let signals = MessageStream::for_match_rule(rule.build()?, bus, Some(MAX_WAITING_SIGNALS)).await?;
+    let signals = MessageStream::for_match_rule(rule.build()?, bus, None).await?;
+    let (take_in, changes) = note_changes(signals);
+    beside(take_in, work::<S>(bus, changes, requests, reports, wake)).await
+}
+
+/// Reads the state after every change and carries out requests.
+async fn work<S: Service>(
+    bus: &Connection,
+    changes: mpsc::Receiver<()>,
+    requests: UnboundedReceiver<S::Request>,
+    reports: &Sender<Report<S::State>>,
+    wake: impl Fn(),
+) -> zbus::Result<()> {
+    /// How many requests are carried out before their result is read.
+    const MAX_REQUESTS_AT_ONCE: usize = 64;
     let names = DBusProxy::new(bus).await?;
     let owners = names.receive_name_owner_changed_with_args(&[(0, S::BUS_NAME)]).await?;
     let mut events = select_all([
-        signals.map(|_| Event::Changed).boxed(),
+        changes.map(|()| Event::Changed).boxed(),
         owners.map(|_| Event::Changed).boxed(),
         requests.map(Event::Request).boxed(),
     ]);
@@ -201,7 +237,7 @@ async fn follow<S: Service>(
             return Ok(());
         };
         // Services report many small changes in a row, which one look at the state covers.
-        let waiting = std::iter::from_fn(|| events.next().now_or_never().flatten()).take(MAX_WAITING_SIGNALS.get());
+        let waiting = std::iter::from_fn(|| events.next().now_or_never().flatten()).take(MAX_REQUESTS_AT_ONCE);
         let arrived: Vec<Event<S::Request>> = std::iter::once(first).chain(waiting).collect();
         for event in arrived {
             let Event::Request(request) = event else {
@@ -216,5 +252,60 @@ async fn follow<S: Service>(
                 wake();
             }
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::{os::unix::net::UnixStream, time::Duration};
+
+    use futures::future::try_join;
+    use zbus::{Guid, connection::Builder, fdo::PeerProxy};
+
+    use super::*;
+
+    const INTERFACE: &str = "org.runome.Test";
+
+    async fn ask_after_many_signals() -> zbus::Result<()> {
+        const SIGNALS: u32 = 1000;
+        let (service, program) = UnixStream::pair()?;
+        let service = Builder::unix_stream(service).server(Guid::generate()).p2p().build();
+        let program = Builder::unix_stream(program).p2p().build();
+        let (service, program) = try_join(service, program).await?;
+        // The service answers from here on.
+        service.object_server();
+        let rule = MatchRule::builder()
+            .msg_type(Type::Signal)
+            .interface(INTERFACE)
+            .build()?;
+        let (take_in, mut changes) = note_changes(MessageStream::for_match_rule(rule, &program, None).await?);
+        let ask = async {
+            for number in 0..SIGNALS {
+                service
+                    .emit_signal(None::<&str>, "/", INTERFACE, "Changed", &number)
+                    .await?;
+            }
+            PeerProxy::builder(&program)
+                .destination(INTERFACE)
+                .path("/")
+                .build()
+                .await?
+                .ping()
+                .await
+        };
+        beside(take_in, ask).await?;
+        assert_eq!(changes.next().await, Some(()));
+        Ok(())
+    }
+
+    #[test]
+    fn many_signals_do_not_hold_back_an_answer() {
+        const PATIENCE: Duration = Duration::from_secs(10);
+        let (sender, answers) = channel();
+        thread::spawn(move || sender.send(zbus::block_on(ask_after_many_signals())));
+        let answer = answers
+            .recv_timeout(PATIENCE)
+            .expect("the answer arrives in spite of the signals");
+        answer.expect("the service answers");
     }
 }
