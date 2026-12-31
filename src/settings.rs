@@ -15,6 +15,7 @@ use crate::{
 };
 
 const DEFAULT_LOCK_MINUTES: u32 = 5;
+const DEFAULT_SCREEN_LIMIT_MINUTES: u32 = 8 * 60;
 const DEFAULT_TRASH_DAYS: u32 = 30;
 /// The longest time something is kept before it is deleted, which is ten years.
 const MAX_DAYS: u32 = 3650;
@@ -39,6 +40,21 @@ const DEFAULT_NIGHT_END_HOUR: u8 = 6;
 /// How many commands can have keys.
 pub const MAX_OWN_SHORTCUTS: usize = 100;
 pub const HOURS_PER_DAY: u8 = 24;
+
+/// Writes a time the way people say it, such as `1 hour 30 minutes`.
+pub fn length_text(minutes: u32) -> String {
+    const MINUTES_PER_HOUR: u32 = 60;
+    let count = |number: u32, unit: &str| match number {
+        0 => None,
+        1 => Some(format!("1 {unit}")),
+        _ => Some(format!("{number} {unit}s")),
+    };
+    let parts = [
+        count(minutes / MINUTES_PER_HOUR, "hour"),
+        count(minutes % MINUTES_PER_HOUR, "minute"),
+    ];
+    parts.into_iter().flatten().collect::<Vec<_>>().join(" ")
+}
 
 /// Writes a full hour the way the clock does.
 pub fn hour_text(hour: u8, is_24h: bool) -> String {
@@ -101,6 +117,29 @@ impl AccentColor {
             Self::Pink => [0xd5, 0x61, 0x99],
             Self::Red => [0xe6, 0x2d, 0x42],
             Self::Slate => [0x6f, 0x83, 0x96],
+        }
+    }
+}
+
+/// How often the user is reminded to move, and for how long.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum MoveSchedule {
+    Often,
+    #[default]
+    Usual,
+    Seldom,
+}
+
+impl MoveSchedule {
+    pub const ALL: [Self; 3] = [Self::Often, Self::Usual, Self::Seldom];
+
+    /// Returns the minutes of work before a break and the minutes of the break.
+    pub fn minutes(self) -> (u32, u32) {
+        match self {
+            Self::Often => (20, 2),
+            Self::Usual => (30, 5),
+            Self::Seldom => (60, 10),
         }
     }
 }
@@ -185,6 +224,10 @@ pub struct Settings {
     pub pinned_apps: Vec<String>,
     /// The desktop entries of applications whose notifications are not shown.
     pub quiet_apps: Vec<String>,
+    /// Whether the search of the overview also asks applications for results.
+    pub has_app_search: bool,
+    /// Folders in which files are looked for, where none means the home folder.
+    pub search_folders: Vec<String>,
     /// Whether the overview opens when the pointer touches the top left corner.
     pub has_hot_corner: bool,
     /// Whether windows fill a part of the screen when they are dragged to its edge.
@@ -201,6 +244,20 @@ pub struct Settings {
     pub night_light_kelvin: u32,
     pub night_light_start_hour: u8,
     pub night_light_end_hour: u8,
+    /// Whether the time at the screen is counted for each day.
+    pub counts_screen_time: bool,
+    /// Whether the user is told when the screen was used for long enough today.
+    pub has_screen_limit: bool,
+    pub screen_limit_minutes: u32,
+    /// Whether the screen loses its colors after the limit.
+    pub is_gray_after_limit: bool,
+    /// Whether the user is reminded to look away from the screen.
+    pub has_eye_breaks: bool,
+    /// Whether the user is reminded to move.
+    pub has_move_breaks: bool,
+    pub move_schedule: MoveSchedule,
+    /// Whether a sound tells when a break ends.
+    pub has_break_sounds: bool,
     /// The language of programs, such as `de_DE.UTF-8`, or nothing for the one of the computer.
     pub language: String,
     /// The language whose dates and numbers are used, or nothing for the one above.
@@ -217,6 +274,8 @@ pub struct Settings {
     pub is_mirroring: bool,
     /// Whether the screen stays as it is when the computer is turned.
     pub is_rotation_locked: bool,
+    /// Applications in the order of their search results, which come late because the file format wants tables there.
+    pub search_apps: Vec<SearchApp>,
     /// Shortcuts with other keys than usual, which come late because the file format wants tables there.
     pub changed_shortcuts: Vec<ChangedShortcut>,
     pub own_shortcuts: Vec<OwnShortcut>,
@@ -224,6 +283,15 @@ pub struct Settings {
     pub app_folders: Vec<AppFolder>,
     /// Choices for single screens, which come last because the file format wants tables there.
     pub screens: Vec<ScreenSettings>,
+}
+
+/// What the user decided about the search results of an application.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct SearchApp {
+    /// The name of its desktop entry.
+    pub app: String,
+    pub is_on: bool,
 }
 
 /// Applications that share one place in the grid.
@@ -275,6 +343,8 @@ impl Default for Settings {
             has_own_pins: false,
             pinned_apps: Vec::new(),
             quiet_apps: Vec::new(),
+            has_app_search: true,
+            search_folders: Vec::new(),
             has_hot_corner: true,
             has_active_edges: true,
             tiles_windows: true,
@@ -286,6 +356,14 @@ impl Default for Settings {
             night_light_kelvin: DEFAULT_WARMTH_KELVIN,
             night_light_start_hour: DEFAULT_NIGHT_START_HOUR,
             night_light_end_hour: DEFAULT_NIGHT_END_HOUR,
+            counts_screen_time: true,
+            has_screen_limit: false,
+            screen_limit_minutes: DEFAULT_SCREEN_LIMIT_MINUTES,
+            is_gray_after_limit: false,
+            has_eye_breaks: false,
+            has_move_breaks: false,
+            move_schedule: MoveSchedule::default(),
+            has_break_sounds: true,
             app_folders: Vec::new(),
             language: String::new(),
             formats: String::new(),
@@ -295,6 +373,7 @@ impl Default for Settings {
             trash_days: DEFAULT_TRASH_DAYS,
             is_mirroring: false,
             is_rotation_locked: false,
+            search_apps: Vec::new(),
             changed_shortcuts: Vec::new(),
             own_shortcuts: Vec::new(),
             screens: Vec::new(),
@@ -431,6 +510,8 @@ impl Settings {
             .max(self.suspend_on_battery_minutes);
         if longest_minutes > MAX_MINUTES {
             Err(format!("a time must be from 0 to {MAX_MINUTES} minutes"))
+        } else if !(1..=MAX_MINUTES).contains(&self.screen_limit_minutes) {
+            Err(format!("the screen time limit must be from 1 to {MAX_MINUTES} minutes"))
         } else if !self.wallpaper.is_empty() && !self.wallpaper.starts_with('/') {
             Err("the wallpaper needs a full path".to_owned())
         } else if self.scale_percent != 0 && !is_scale(self.scale_percent) {
@@ -664,6 +745,7 @@ mod tests {
             "no_such_setting = 1",
             "is_dark = 3",
             "lock_after_minutes = 100000",
+            "screen_limit_minutes = 0",
             "scale_percent = 20",
             "pointer_speed = 101",
             "touchpad_speed = -101",

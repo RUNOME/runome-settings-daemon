@@ -17,6 +17,7 @@ pub type Filter = (&'static str, &'static [&'static str]);
 pub enum Wanted {
     OpenFile,
     OpenFiles,
+    OpenFolder,
     /// A place for a new file, with a name to start from.
     SaveAs(String),
 }
@@ -65,6 +66,9 @@ fn options(request: &FileRequest) -> HashMap<&'static str, Variant<'_>> {
         Wanted::OpenFiles => {
             options.insert("multiple", Variant::from(true));
         }
+        Wanted::OpenFolder => {
+            options.insert("directory", Variant::from(true));
+        }
         Wanted::SaveAs(name) => {
             options.insert("current_name", Variant::from(name.as_str()));
         }
@@ -74,7 +78,7 @@ fn options(request: &FileRequest) -> HashMap<&'static str, Variant<'_>> {
 
 async fn ask(request: &FileRequest) -> zbus::Result<Vec<String>> {
     let method = match request.wanted {
-        Wanted::OpenFile | Wanted::OpenFiles => "OpenFile",
+        Wanted::OpenFile | Wanted::OpenFiles | Wanted::OpenFolder => "OpenFile",
         Wanted::SaveAs(_) => "SaveFile",
     };
     let parent = request.parent.as_deref().unwrap_or_default();
