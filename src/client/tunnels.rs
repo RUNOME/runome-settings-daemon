@@ -12,8 +12,9 @@ use zbus::{Connection, OwnedObjectPath, OwnedVariant, Variant};
 
 use super::{
     link::{Bus, Service},
-    network::{KnownConnectionProxy, KnownConnectionsProxy, NO_OBJECT, NetworkManagerProxy, Section},
-    wired::UsedConnectionProxy,
+    network::{
+        KnownConnectionProxy, KnownConnectionsProxy, NO_OBJECT, NetworkManagerProxy, Section, UsedConnectionProxy,
+    },
     wireguard::{Address, WireGuard},
 };
 
@@ -57,7 +58,7 @@ pub(super) fn text(section: &Section, name: &str) -> Option<String> {
     section.get(name)?.downcast_ref::<String>().ok()
 }
 
-fn is_automatic(about: &Section) -> bool {
+pub(super) fn is_automatic(about: &Section) -> bool {
     let value = about.get("autoconnect").and_then(|value| value.downcast_ref().ok());
     value.unwrap_or(true)
 }

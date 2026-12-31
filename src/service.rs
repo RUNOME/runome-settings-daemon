@@ -11,6 +11,8 @@ use zbus::{ObjectServer, OwnedVariant, Str, Variant, fdo, object_server::SignalE
 
 use runome_settings_daemon::{Settings, settings::AccentColor};
 
+use crate::privacy;
+
 pub const PORTAL_PATH: &str = "/org/freedesktop/portal/desktop";
 const APPEARANCE: &str = "org.freedesktop.appearance";
 const COLOR_SCHEME: &str = "color-scheme";
@@ -34,6 +36,11 @@ impl Store {
             file,
             settings: Mutex::new(settings),
         })
+    }
+
+    /// Returns the settings as they are now.
+    pub fn current(&self) -> Settings {
+        self.settings().clone()
     }
 
     fn settings(&self) -> MutexGuard<'_, Settings> {
@@ -88,15 +95,18 @@ impl DesktopInterface {
         #[zbus(signal_emitter)] emitter: SignalEmitter<'_>,
         #[zbus(object_server)] server: &ObjectServer,
     ) -> fdo::Result<()> {
-        let (old_scheme, old_accent) = (self.0.color_scheme(), self.0.settings().accent);
+        let before = self.0.current();
+        let old_scheme = self.0.color_scheme();
         if !self.0.change(lines)? {
             return Ok(());
         }
         self.settings_changed(&emitter).await?;
-        let (scheme, new_accent) = (self.0.color_scheme(), self.0.settings().accent);
+        let now = self.0.current();
+        privacy::follow_change(&before, &now);
+        let scheme = self.0.color_scheme();
         let portal = server.interface::<_, PortalInterface>(PORTAL_PATH).await?;
-        if new_accent != old_accent {
-            let value = accent(new_accent)?.into();
+        if now.accent != before.accent {
+            let value = accent(now.accent)?.into();
             PortalInterface::setting_changed(portal.signal_emitter(), APPEARANCE, ACCENT_COLOR, value).await?;
         }
         if scheme != old_scheme {

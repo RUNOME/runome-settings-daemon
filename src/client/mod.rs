@@ -5,6 +5,7 @@ pub mod battery;
 pub mod bluetooth;
 pub mod date_time;
 pub mod drives;
+pub mod files;
 pub mod link;
 pub mod network;
 pub mod orientation;

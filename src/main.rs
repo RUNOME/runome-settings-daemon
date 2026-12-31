@@ -2,9 +2,11 @@
 
 mod battery;
 mod games;
+mod privacy;
 mod service;
+mod tidy;
 
-use std::{pin::pin, process::ExitCode};
+use std::{pin::pin, process::ExitCode, sync::Arc};
 
 use futures::future::select;
 use runome_settings_daemon::{SETTINGS_NAME, SETTINGS_PATH, Settings, settings::settings_file};
@@ -21,6 +23,7 @@ async fn run() -> Result<(), Box<dyn std::error::Error>> {
     // Starting with defaults would later overwrite a file that only has a typing mistake.
     let settings = Settings::load(&file).map_err(|error| format!("could not read {}: {error}", file.display()))?;
     let store = Store::new(file, settings);
+    tidy::start(Arc::clone(&store))?;
     let session = connection::Builder::session()
         .serve_at(SETTINGS_PATH, DesktopInterface(store.clone()))
         .serve_at(PORTAL_PATH, PortalInterface(store))

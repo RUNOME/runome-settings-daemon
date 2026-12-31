@@ -6,7 +6,10 @@ use zbus::{Connection, OwnedObjectPath, OwnedVariant, Variant};
 
 use super::{
     link::{Bus, Service},
-    network::{DeviceProxy, KnownConnectionProxy, NO_OBJECT, NetworkManagerProxy, Section},
+    network::{
+        DeviceProxy, KnownConnectionProxy, NO_OBJECT, NetworkManagerProxy, Section, UsedConnectionProxy, is_real,
+        read_addresses,
+    },
     tunnels::text,
 };
 
@@ -34,28 +37,6 @@ trait WiredCard {
     /// The speed in Mbit/s.
     #[zbus(property(emits_changed_signal = "false"))]
     fn speed(&self) -> zbus::Result<u32>;
-}
-
-#[zbus::proxy(
-    interface = "org.freedesktop.NetworkManager.IP4Config",
-    default_service = "org.freedesktop.NetworkManager"
-)]
-trait AddressConfig {
-    #[zbus(property(emits_changed_signal = "false"))]
-    fn address_data(&self) -> zbus::Result<Vec<Section>>;
-    #[zbus(property(emits_changed_signal = "false"))]
-    fn gateway(&self) -> zbus::Result<String>;
-    #[zbus(property(emits_changed_signal = "false"))]
-    fn nameserver_data(&self) -> zbus::Result<Vec<Section>>;
-}
-
-#[zbus::proxy(
-    interface = "org.freedesktop.NetworkManager.Connection.Active",
-    default_service = "org.freedesktop.NetworkManager"
-)]
-pub(super) trait UsedConnection {
-    #[zbus(property(emits_changed_signal = "false"))]
-    fn connection(&self) -> zbus::Result<OwnedObjectPath>;
 }
 
 /// An address that the user gave the computer.
@@ -104,16 +85,6 @@ pub enum WiredRequest {
 
 pub struct Wired;
 
-/// Returns an address with its network bits from what the service lists.
-fn address_text(entry: &Section) -> Option<String> {
-    let bits: u32 = entry.get("prefix")?.downcast_ref().ok()?;
-    Some(format!("{}/{bits}", text(entry, "address")?))
-}
-
-fn is_real(path: &OwnedObjectPath) -> bool {
-    path.as_str() != NO_OBJECT
-}
-
 async fn read_device(bus: &Connection, path: OwnedObjectPath) -> zbus::Result<Option<WiredDevice>> {
     let device = DeviceProxy::builder(bus).path(&path).build().await?;
     if device.device_type().await? != WIRED_DEVICE {
@@ -128,14 +99,8 @@ async fn read_device(bus: &Connection, path: OwnedObjectPath) -> zbus::Result<Op
         hardware_address: device.hw_address().await?,
         ..WiredDevice::default()
     };
-    let config = device.ip4_config().await?;
-    if is_real(&config) {
-        let config = AddressConfigProxy::builder(bus).path(config).build().await?;
-        read.addresses = config.address_data().await?.iter().filter_map(address_text).collect();
-        read.gateway = config.gateway().await?;
-        let servers = config.nameserver_data().await?;
-        read.name_servers = servers.iter().filter_map(|server| text(server, "address")).collect();
-    }
+    let addresses = read_addresses(bus, device.ip4_config().await?).await?;
+    (read.addresses, read.gateway, read.name_servers) = (addresses.own, addresses.gateway, addresses.name_servers);
     let active = device.active_connection().await?;
     if is_real(&active) {
         let active = UsedConnectionProxy::builder(bus).path(active).build().await?;
@@ -262,14 +227,5 @@ mod tests {
         let automatic = with_address(changed, None).expect("the address can be written");
         assert_eq!(text(&automatic, "method").as_deref(), Some("auto"));
         assert!(!automatic.contains_key("address-data") && !automatic.contains_key("dns-data"));
-    }
-
-    #[test]
-    fn addresses_are_shown_with_their_network() {
-        let entry = Section::from([
-            ("address".to_owned(), owned(Variant::from("192.0.2.7"))),
-            ("prefix".to_owned(), owned(Variant::from(24_u32))),
-        ]);
-        assert_eq!(address_text(&entry).as_deref(), Some("192.0.2.7/24"));
     }
 }

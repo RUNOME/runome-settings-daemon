@@ -1,19 +1,20 @@
 //! The wireless networks around the computer, as managed by NetworkManager.
 
-use std::{collections::HashMap, os::unix::ffi::OsStrExt, path::PathBuf, time::Duration};
+use std::{collections::HashMap, os::unix::ffi::OsStrExt, path::PathBuf, sync::mpsc::Sender, time::Duration};
 
 use futures::{
     StreamExt,
     future::{Either, select},
 };
-use zbus::{Connection, OwnedObjectPath, Variant};
+use zbus::{Connection, OwnedObjectPath, OwnedVariant, Variant};
 
 use super::{
     link::{Bus, Service},
     network::{
-        DeviceProxy, KnownConnectionProxy, KnownConnectionsProxy, NO_OBJECT, NetworkManagerProxy, Section,
-        WIRELESS_CONNECTION, WIRELESS_DEVICE,
+        Addresses, DeviceProxy, KnownConnectionProxy, KnownConnectionsProxy, NO_OBJECT, NetworkManagerProxy, Section,
+        UsedConnectionProxy, WIRELESS_CONNECTION, WIRELESS_DEVICE, is_real, read_addresses,
     },
+    tunnels::{is_automatic, text},
 };
 
 /// How long a network may take to accept the computer.
@@ -26,6 +27,13 @@ const KEY_NEW_PASSWORD: u32 = 0x400;
 const KEY_ENCRYPTED_OPEN: u32 = 0x800;
 const ACTIVE_STATE_CONNECTED: u32 = 2;
 const ACTIVE_STATE_ENDED: u32 = 4;
+/// Says that a card can be a hotspot for other devices.
+const CAN_BE_HOTSPOT: u32 = 0x40;
+const MODE_HOTSPOT: u32 = 3;
+const HOTSPOT_MODE: &str = "ap";
+const HOTSPOT_NAME: &str = "Hotspot";
+const SECURITY_SECTION: &str = "802-11-wireless-security";
+const KBPS_PER_MBPS: u32 = 1000;
 
 #[zbus::proxy(
     interface = "org.freedesktop.NetworkManager.Device.Wireless",
@@ -36,6 +44,13 @@ trait WirelessDevice {
     fn request_scan(&self, options: HashMap<&str, Variant<'_>>) -> zbus::Result<()>;
     #[zbus(property(emits_changed_signal = "false"))]
     fn active_access_point(&self) -> zbus::Result<OwnedObjectPath>;
+    /// The speed in kbit/s.
+    #[zbus(property(emits_changed_signal = "false"))]
+    fn bitrate(&self) -> zbus::Result<u32>;
+    #[zbus(property(emits_changed_signal = "false"))]
+    fn mode(&self) -> zbus::Result<u32>;
+    #[zbus(property(emits_changed_signal = "false"))]
+    fn wireless_capabilities(&self) -> zbus::Result<u32>;
 }
 
 #[zbus::proxy(
@@ -53,6 +68,9 @@ trait AccessPoint {
     fn wpa_flags(&self) -> zbus::Result<u32>;
     #[zbus(property(emits_changed_signal = "false"))]
     fn rsn_flags(&self) -> zbus::Result<u32>;
+    /// The frequency in MHz.
+    #[zbus(property(emits_changed_signal = "false"))]
+    fn frequency(&self) -> zbus::Result<u32>;
 }
 
 #[zbus::proxy(
@@ -205,7 +223,7 @@ fn security_sections<'a>(protection: Protection, login: Option<&'a Login>) -> Ve
         Some(Login::Account(account)) => sections.push(("802-1x", account_section(account))),
         None => {}
     }
-    sections.push(("802-11-wireless-security", security));
+    sections.push((SECURITY_SECTION, security));
     sections
 }
 
@@ -218,9 +236,22 @@ pub struct Network {
     pub is_connected: bool,
     /// Whether the computer has been in this network before.
     pub is_known: bool,
+    /// Whether it does not tell its name, so it has to be looked for.
+    is_hidden: bool,
 }
 
 impl Network {
+    /// Describes a network that does not tell its name.
+    pub fn hidden(name: &str, protection: Protection) -> Self {
+        Self {
+            name: name.to_owned(),
+            ssid: name.as_bytes().to_vec(),
+            protection,
+            is_hidden: true,
+            ..Self::default()
+        }
+    }
+
     pub fn symbol(&self) -> &'static str {
         const EXCELLENT: u8 = 80;
         const GOOD: u8 = 55;
@@ -234,15 +265,108 @@ impl Network {
     }
 }
 
+/// A network that the computer can join again without asking.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct SavedNetwork {
+    pub name: String,
+    /// Whether the computer joins it as soon as it is in reach.
+    pub is_automatic: bool,
+    ssid: Vec<u8>,
+    path: OwnedObjectPath,
+    is_hotspot: bool,
+}
+
+impl SavedNetwork {
+    /// Returns whether a network in reach is this one.
+    pub fn is(&self, network: &Network) -> bool {
+        self.ssid == network.ssid
+    }
+}
+
+/// What is known about the network in use.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct WifiDetails {
+    pub speed_mbps: u32,
+    pub frequency_mhz: u32,
+    pub hardware_address: String,
+    pub addresses: Addresses,
+}
+
+/// The network that this computer makes for other devices.
+#[derive(Clone, Default, PartialEq, Eq)]
+pub struct Hotspot {
+    pub name: String,
+    pub password: String,
+}
+
+// A password must never appear in the log.
+impl std::fmt::Debug for Hotspot {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(formatter, "Hotspot({})", self.name)
+    }
+}
+
+/// How a network checks who joins, by the names in the codes that phones read.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum SharedProtection {
+    #[default]
+    Password,
+    Outdated,
+    None,
+}
+
+/// What another device needs to join a network.
+#[derive(Clone, Default, PartialEq, Eq)]
+pub struct SharedLogin {
+    pub name: String,
+    pub password: String,
+    pub protection: SharedProtection,
+    pub is_hidden: bool,
+}
+
+impl SharedLogin {
+    /// Returns the text for a code that phones read with their camera.
+    pub fn code_text(&self) -> String {
+        const SPECIAL: &[char] = &['\\', ';', ',', ':', '"'];
+        let marked = |text: &str| {
+            let letters = text.chars();
+            letters.fold(String::new(), |mut marked, letter| {
+                marked.extend(SPECIAL.contains(&letter).then_some('\\'));
+                marked.push(letter);
+                marked
+            })
+        };
+        let kind = match self.protection {
+            SharedProtection::Password => "WPA",
+            SharedProtection::Outdated => "WEP",
+            SharedProtection::None => "nopass",
+        };
+        let mut text = format!("WIFI:T:{kind};S:{};", marked(&self.name));
+        if self.protection != SharedProtection::None {
+            text += &format!("P:{};", marked(&self.password));
+        }
+        if self.is_hidden {
+            text += "H:true;";
+        }
+        text + ";"
+    }
+}
+
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct WifiState {
     pub has_card: bool,
     pub is_on: bool,
+    /// Whether the card can be a hotspot for other devices.
+    pub can_be_hotspot: bool,
+    /// The hotspot that runs now.
+    pub hotspot: Option<Hotspot>,
+    pub details: Option<WifiDetails>,
+    pub saved: Vec<SavedNetwork>,
     /// The network in use first, then known ones, then the strongest.
     pub networks: Vec<Network>,
 }
 
-#[derive(Clone, PartialEq, Eq)]
+#[derive(Clone)]
 pub enum WifiRequest {
     Power(bool),
     Search,
@@ -250,6 +374,12 @@ pub enum WifiRequest {
     Connect(Network, Option<Login>),
     Disconnect,
     Forget(Network),
+    SetAutomatic(SavedNetwork, bool),
+    ForgetSaved(SavedNetwork),
+    StartHotspot(Hotspot),
+    StopHotspot,
+    /// Reads the password of a network for another device.
+    Share(SavedNetwork, Sender<SharedLogin>),
 }
 
 // Requests are written to the log when they fail, where a password must never appear.
@@ -261,6 +391,11 @@ impl std::fmt::Debug for WifiRequest {
             WifiRequest::Connect(network, _) => write!(formatter, "Connect({})", network.name),
             WifiRequest::Disconnect => formatter.write_str("Disconnect"),
             WifiRequest::Forget(network) => write!(formatter, "Forget({})", network.name),
+            WifiRequest::SetAutomatic(saved, is_on) => write!(formatter, "SetAutomatic({}, {is_on})", saved.name),
+            WifiRequest::ForgetSaved(saved) => write!(formatter, "ForgetSaved({})", saved.name),
+            WifiRequest::StartHotspot(hotspot) => write!(formatter, "Start{hotspot:?}"),
+            WifiRequest::StopHotspot => formatter.write_str("StopHotspot"),
+            WifiRequest::Share(saved, _) => write!(formatter, "Share({})", saved.name),
         }
     }
 }
@@ -278,25 +413,185 @@ async fn card(bus: &Connection) -> zbus::Result<Option<OwnedObjectPath>> {
     Ok(None)
 }
 
-/// Returns the network name in the settings of a known connection.
-fn known_ssid(settings: &HashMap<String, Section>) -> Option<Vec<u8>> {
-    let ssid = settings.get(WIRELESS_CONNECTION)?.get("ssid")?;
-    Vec::<u8>::try_from(ssid.try_clone().ok()?).ok()
+/// Reads a wireless network from the settings of a connection.
+fn saved_network(settings: &HashMap<String, Section>, path: &OwnedObjectPath) -> Option<SavedNetwork> {
+    let about = settings.get(WIRELESS_CONNECTION)?;
+    let ssid = Vec::<u8>::try_from(about.get("ssid")?.try_clone().ok()?).ok()?;
+    Some(SavedNetwork {
+        name: String::from_utf8_lossy(&ssid).into_owned(),
+        ssid,
+        path: path.clone(),
+        is_automatic: settings.get("connection").is_none_or(is_automatic),
+        is_hotspot: text(about, "mode").as_deref() == Some(HOTSPOT_MODE),
+    })
 }
 
-/// Lists the known wireless connections with their network names.
-async fn known_connections(bus: &Connection) -> zbus::Result<Vec<(Vec<u8>, OwnedObjectPath)>> {
-    let mut known = Vec::new();
+/// Lists the wireless networks that the computer knows, with its own hotspots.
+async fn saved_networks(bus: &Connection) -> zbus::Result<Vec<SavedNetwork>> {
+    let mut saved = Vec::new();
     for path in KnownConnectionsProxy::new(bus).await?.list_connections().await? {
-        let connection = KnownConnectionProxy::builder(bus).path(&path).build().await?;
+        let connection = known_connection(bus, &path).await?;
         // Connections of other users cannot be read.
-        if let Ok(settings) = connection.get_settings().await
-            && let Some(ssid) = known_ssid(&settings)
-        {
-            known.push((ssid, path));
+        if let Ok(settings) = connection.get_settings().await {
+            saved.extend(saved_network(&settings, &path));
         }
     }
-    Ok(known)
+    saved.sort_by(|a, b| a.name.cmp(&b.name));
+    Ok(saved)
+}
+
+async fn known_connection<'a>(bus: &Connection, path: &'a OwnedObjectPath) -> zbus::Result<KnownConnectionProxy<'a>> {
+    KnownConnectionProxy::builder(bus).path(path).build().await
+}
+
+/// Reads the hotspot with the password that other devices need.
+async fn read_hotspot(bus: &Connection, card: &OwnedObjectPath) -> zbus::Result<Option<Hotspot>> {
+    let device = DeviceProxy::builder(bus).path(card).build().await?;
+    let active = device.active_connection().await?;
+    if !is_real(&active) {
+        return Ok(None);
+    }
+    let path = UsedConnectionProxy::builder(bus)
+        .path(active)
+        .build()
+        .await?
+        .connection()
+        .await?;
+    let connection = known_connection(bus, &path).await?;
+    let Some(saved) = saved_network(&connection.get_settings().await?, &path) else {
+        return Ok(None);
+    };
+    let secrets = connection.get_secrets(SECURITY_SECTION).await.unwrap_or_default();
+    let password = secrets.get(SECURITY_SECTION).and_then(|section| text(section, "psk"));
+    Ok(Some(Hotspot {
+        name: saved.name,
+        password: password.unwrap_or_default(),
+    }))
+}
+
+async fn read_details(bus: &Connection, card: &OwnedObjectPath) -> zbus::Result<Option<WifiDetails>> {
+    let wireless = WirelessDeviceProxy::builder(bus).path(card).build().await?;
+    let point = wireless.active_access_point().await?;
+    if !is_real(&point) {
+        return Ok(None);
+    }
+    let device = DeviceProxy::builder(bus).path(card).build().await?;
+    let point = AccessPointProxy::builder(bus).path(point).build().await?;
+    Ok(Some(WifiDetails {
+        speed_mbps: wireless.bitrate().await? / KBPS_PER_MBPS,
+        frequency_mhz: point.frequency().await?,
+        hardware_address: device.hw_address().await?,
+        addresses: read_addresses(bus, device.ip4_config().await?).await?,
+    }))
+}
+
+/// Makes a network for other devices, which share the connection of this computer.
+async fn start_hotspot(bus: &Connection, hotspot: &Hotspot) -> zbus::Result<()> {
+    let failure = |text: &str| zbus::Error::Failure(text.to_owned());
+    let card = card(bus)
+        .await?
+        .ok_or_else(|| failure("There is no wireless card for a hotspot."))?;
+    // A new name or password would not reach a hotspot that is kept from before.
+    for saved in saved_networks(bus).await? {
+        if saved.is_hotspot {
+            known_connection(bus, &saved.path).await?.delete().await?;
+        }
+    }
+    let login = Login::Password(hotspot.password.clone());
+    let mut settings = HashMap::from([
+        (
+            "connection",
+            HashMap::from([
+                ("id", Variant::from(HOTSPOT_NAME)),
+                ("type", Variant::from(WIRELESS_CONNECTION)),
+                ("autoconnect", Variant::from(false)),
+            ]),
+        ),
+        (
+            WIRELESS_CONNECTION,
+            HashMap::from([
+                ("ssid", Variant::from(hotspot.name.as_bytes())),
+                ("mode", Variant::from(HOTSPOT_MODE)),
+            ]),
+        ),
+        ("ipv4", HashMap::from([("method", Variant::from("shared"))])),
+        ("ipv6", HashMap::from([("method", Variant::from("ignore"))])),
+    ]);
+    settings.extend(security_sections(Protection::Password, Some(&login)));
+    let nothing = OwnedObjectPath::try_from(NO_OBJECT)?;
+    let manager = NetworkManagerProxy::new(bus).await?;
+    let (_, started) = manager.add_and_activate_connection(settings, &card, &nothing).await?;
+    match is_accepted(bus, &started).await? {
+        true => Ok(()),
+        false => Err(failure(
+            "The hotspot could not start. The card may not be able to do this.",
+        )),
+    }
+}
+
+/// Reads what another device needs for a network that this computer knows.
+async fn shared_login(bus: &Connection, saved: &SavedNetwork) -> zbus::Result<SharedLogin> {
+    let connection = known_connection(bus, &saved.path).await?;
+    let settings = connection.get_settings().await?;
+    let is_hidden = settings
+        .get(WIRELESS_CONNECTION)
+        .and_then(|section| bool::try_from(section.get("hidden")?).ok());
+    let mut login = SharedLogin {
+        name: saved.name.clone(),
+        is_hidden: is_hidden.unwrap_or_default(),
+        protection: SharedProtection::None,
+        ..SharedLogin::default()
+    };
+    let management = settings
+        .get(SECURITY_SECTION)
+        .and_then(|section| text(section, "key-mgmt"));
+    let key = match management.as_deref() {
+        None | Some("owe") => return Ok(login),
+        Some("wpa-psk" | "sae") => {
+            login.protection = SharedProtection::Password;
+            "psk"
+        }
+        Some("none") => {
+            login.protection = SharedProtection::Outdated;
+            "wep-key0"
+        }
+        Some(_) => {
+            let reason = "Networks with an account for each person cannot be shared.";
+            return Err(zbus::Error::Failure(reason.to_owned()));
+        }
+    };
+    let secrets = connection.get_secrets(SECURITY_SECTION).await?;
+    let password = secrets.get(SECURITY_SECTION).and_then(|section| text(section, key));
+    login.password = password.ok_or_else(|| zbus::Error::Failure("The password is not known.".to_owned()))?;
+    Ok(login)
+}
+
+async fn stop_hotspot(bus: &Connection) -> zbus::Result<()> {
+    let Some(card) = card(bus).await? else {
+        return Ok(());
+    };
+    let active = DeviceProxy::builder(bus)
+        .path(card)
+        .build()
+        .await?
+        .active_connection()
+        .await?;
+    if is_real(&active) {
+        // Unlike a disconnected card, this one goes back to a known network by itself.
+        NetworkManagerProxy::new(bus)
+            .await?
+            .deactivate_connection(&active)
+            .await?;
+    }
+    Ok(())
+}
+
+async fn set_automatic(bus: &Connection, saved: &SavedNetwork, is_on: bool) -> zbus::Result<()> {
+    let connection = known_connection(bus, &saved.path).await?;
+    let mut settings = connection.get_settings().await?;
+    let about = settings.entry("connection".to_owned()).or_default();
+    about.insert("autoconnect".to_owned(), OwnedVariant::try_from(Variant::from(is_on))?);
+    connection.update(settings).await
 }
 
 /// Keeps the best sender of each network and puts the useful ones first.
@@ -323,22 +618,20 @@ async fn read_network(bus: &Connection, path: &OwnedObjectPath) -> zbus::Result<
         percent: point.strength().await?,
         protection: Protection::new(point.flags().await?, keys),
         ssid,
-        is_connected: false,
-        is_known: false,
+        ..Network::default()
     })
 }
 
-async fn read_networks(bus: &Connection, card: &OwnedObjectPath) -> zbus::Result<Vec<Network>> {
+async fn read_networks(bus: &Connection, card: &OwnedObjectPath, saved: &[SavedNetwork]) -> zbus::Result<Vec<Network>> {
     let device = WirelessDeviceProxy::builder(bus).path(card).build().await?;
     let active = device.active_access_point().await?;
-    let known = known_connections(bus).await?;
     let mut networks = Vec::new();
     for path in device.get_all_access_points().await? {
         // A sender can go out of reach while the list is read.
         if let Ok(network) = read_network(bus, &path).await {
             networks.push(Network {
                 is_connected: path == active,
-                is_known: known.iter().any(|(ssid, _)| *ssid == network.ssid),
+                is_known: saved.iter().any(|saved| saved.is(&network)),
                 ..network
             });
         }
@@ -377,10 +670,9 @@ async fn connect(bus: &Connection, network: &Network, login: Option<&Login>) -> 
     };
     let manager = NetworkManagerProxy::new(bus).await?;
     let nothing = OwnedObjectPath::try_from(NO_OBJECT)?;
-    let known = known_connections(bus).await?;
-    let known = known.into_iter().find(|(ssid, _)| *ssid == network.ssid);
-    if let (Some((_, path)), None) = (&known, login) {
-        let started = manager.activate_connection(path, &card, &nothing).await?;
+    let known = saved_networks(bus).await?.into_iter().find(|saved| saved.is(network));
+    if let (Some(known), None) = (&known, login) {
+        let started = manager.activate_connection(&known.path, &card, &nothing).await?;
         return match is_accepted(bus, &started).await? {
             true => Ok(()),
             false => Err(refused("did not accept the computer. The password may have changed.")),
@@ -396,7 +688,10 @@ async fn connect(bus: &Connection, network: &Network, login: Option<&Login>) -> 
         ),
         (
             WIRELESS_CONNECTION,
-            HashMap::from([("ssid", Variant::from(network.ssid.as_slice()))]),
+            HashMap::from([
+                ("ssid", Variant::from(network.ssid.as_slice())),
+                ("hidden", Variant::from(network.is_hidden)),
+            ]),
         ),
     ]);
     settings.extend(security_sections(network.protection, login));
@@ -404,13 +699,8 @@ async fn connect(bus: &Connection, network: &Network, login: Option<&Login>) -> 
     let created = KnownConnectionProxy::builder(bus).path(path).build().await?;
     if is_accepted(bus, &started).await? {
         // The new password replaces the one that did not work any more.
-        if let Some((_, old)) = known {
-            KnownConnectionProxy::builder(bus)
-                .path(old)
-                .build()
-                .await?
-                .delete()
-                .await?;
+        if let Some(old) = known {
+            known_connection(bus, &old.path).await?.delete().await?;
         }
         return Ok(());
     }
@@ -430,16 +720,29 @@ impl Service for Wifi {
     async fn read(bus: &Connection) -> zbus::Result<WifiState> {
         let manager = NetworkManagerProxy::new(bus).await?;
         let is_on = manager.wireless_hardware_enabled().await? && manager.wireless_enabled().await?;
-        let card = card(bus).await?;
-        let networks = match &card {
-            Some(card) if is_on => read_networks(bus, card).await?,
-            _ => Vec::new(),
+        let Some(card) = card(bus).await? else {
+            return Ok(WifiState {
+                is_on,
+                ..WifiState::default()
+            });
         };
-        Ok(WifiState {
-            has_card: card.is_some(),
+        let device = WirelessDeviceProxy::builder(bus).path(&card).build().await?;
+        let mut state = WifiState {
+            has_card: true,
             is_on,
-            networks,
-        })
+            can_be_hotspot: device.wireless_capabilities().await? & CAN_BE_HOTSPOT != 0,
+            saved: saved_networks(bus).await?,
+            ..WifiState::default()
+        };
+        if is_on && device.mode().await? == MODE_HOTSPOT {
+            state.hotspot = read_hotspot(bus, &card).await?;
+        } else if is_on {
+            state.networks = read_networks(bus, &card, &state.saved).await?;
+            // The network can go away while this is read.
+            state.details = read_details(bus, &card).await.unwrap_or_default();
+        }
+        state.saved.retain(|saved| !saved.is_hotspot);
+        Ok(state)
     }
 
     async fn apply(bus: &Connection, request: &WifiRequest) -> zbus::Result<()> {
@@ -465,16 +768,20 @@ impl Service for Wifi {
                 None => Ok(()),
             },
             WifiRequest::Forget(network) => {
-                for (ssid, path) in known_connections(bus).await? {
-                    if ssid == network.ssid {
-                        KnownConnectionProxy::builder(bus)
-                            .path(path)
-                            .build()
-                            .await?
-                            .delete()
-                            .await?;
+                for saved in saved_networks(bus).await? {
+                    if saved.is(network) {
+                        known_connection(bus, &saved.path).await?.delete().await?;
                     }
                 }
+                Ok(())
+            }
+            WifiRequest::SetAutomatic(saved, is_on) => set_automatic(bus, saved, *is_on).await,
+            WifiRequest::ForgetSaved(saved) => known_connection(bus, &saved.path).await?.delete().await,
+            WifiRequest::StartHotspot(hotspot) => start_hotspot(bus, hotspot).await,
+            WifiRequest::StopHotspot => stop_hotspot(bus).await,
+            WifiRequest::Share(saved, answer) => {
+                // A window that closed in the meantime does not need the password any more.
+                answer.send(shared_login(bus, saved).await?).unwrap_or_default();
                 Ok(())
             }
         }
@@ -484,6 +791,19 @@ impl Service for Wifi {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn codes_mark_letters_with_a_meaning() {
+        let mut login = SharedLogin {
+            name: "My;Net".to_owned(),
+            password: "a:b\\c".to_owned(),
+            ..SharedLogin::default()
+        };
+        assert_eq!(login.code_text(), r"WIFI:T:WPA;S:My\;Net;P:a\:b\\c;;");
+        login.protection = SharedProtection::None;
+        login.is_hidden = true;
+        assert_eq!(login.code_text(), r"WIFI:T:nopass;S:My\;Net;H:true;;");
+    }
 
     fn network(name: &str, percent: u8) -> Network {
         Network {
@@ -536,6 +856,33 @@ mod tests {
     fn passwords_stay_out_of_the_log() {
         let request = WifiRequest::Connect(network("Home", 1), Some(Login::Password("secret".to_owned())));
         assert_eq!(format!("{request:?}"), "Connect(Home)");
+    }
+
+    #[test]
+    fn a_hotspot_keeps_its_password_out_of_the_log() {
+        let hotspot = Hotspot {
+            name: "Mine".to_owned(),
+            password: "secret".to_owned(),
+        };
+        assert_eq!(
+            format!("{:?}", WifiRequest::StartHotspot(hotspot)),
+            "StartHotspot(Mine)"
+        );
+    }
+
+    #[test]
+    fn saved_networks_are_read_from_their_settings() {
+        let owned = |value: Variant<'_>| OwnedVariant::try_from(value).expect("the value holds no files");
+        let path = OwnedObjectPath::try_from("/one").expect("this is a path");
+        let about = Section::from([("ssid".to_owned(), owned(Variant::from(b"Home".to_vec())))]);
+        let mut settings = HashMap::from([(WIRELESS_CONNECTION.to_owned(), about)]);
+        let saved = saved_network(&settings, &path).expect("the connection is wireless");
+        assert!(saved.is_automatic && !saved.is_hotspot && saved.is(&network("Home", 1)));
+        let by_hand = Section::from([("autoconnect".to_owned(), owned(Variant::from(false)))]);
+        settings.insert("connection".to_owned(), by_hand);
+        assert!(!saved_network(&settings, &path).is_some_and(|saved| saved.is_automatic));
+        settings.remove(WIRELESS_CONNECTION);
+        assert_eq!(saved_network(&settings, &path), None);
     }
 
     #[test]

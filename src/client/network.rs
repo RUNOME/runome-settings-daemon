@@ -4,7 +4,10 @@ use std::collections::HashMap;
 
 use zbus::{Connection, OwnedObjectPath, OwnedVariant, Variant};
 
-use super::link::{Bus, Service};
+use super::{
+    link::{Bus, Service},
+    tunnels::text,
+};
 
 #[zbus::proxy(
     interface = "org.freedesktop.NetworkManager",
@@ -52,6 +55,7 @@ pub trait KnownConnections {
 )]
 pub trait KnownConnection {
     fn get_settings(&self) -> zbus::Result<HashMap<String, Section>>;
+    fn get_secrets(&self, section: &str) -> zbus::Result<HashMap<String, Section>>;
     fn update(&self, settings: HashMap<String, Section>) -> zbus::Result<()>;
     fn delete(&self) -> zbus::Result<()>;
 }
@@ -87,6 +91,28 @@ pub trait Device {
     fn disconnect(&self) -> zbus::Result<()>;
 }
 
+#[zbus::proxy(
+    interface = "org.freedesktop.NetworkManager.IP4Config",
+    default_service = "org.freedesktop.NetworkManager"
+)]
+trait AddressConfig {
+    #[zbus(property(emits_changed_signal = "false"))]
+    fn address_data(&self) -> zbus::Result<Vec<Section>>;
+    #[zbus(property(emits_changed_signal = "false"))]
+    fn gateway(&self) -> zbus::Result<String>;
+    #[zbus(property(emits_changed_signal = "false"))]
+    fn nameserver_data(&self) -> zbus::Result<Vec<Section>>;
+}
+
+#[zbus::proxy(
+    interface = "org.freedesktop.NetworkManager.Connection.Active",
+    default_service = "org.freedesktop.NetworkManager"
+)]
+pub trait UsedConnection {
+    #[zbus(property(emits_changed_signal = "false"))]
+    fn connection(&self) -> zbus::Result<OwnedObjectPath>;
+}
+
 /// A named part of the settings of a connection.
 pub type Section = HashMap<String, OwnedVariant>;
 
@@ -94,6 +120,39 @@ pub type Section = HashMap<String, OwnedVariant>;
 pub const NO_OBJECT: &str = "/";
 pub const WIRELESS_DEVICE: u32 = 2;
 pub const WIRELESS_CONNECTION: &str = "802-11-wireless";
+
+/// Where a device is reached, and what it asks for the addresses of names.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct Addresses {
+    /// Addresses with the bits of the network, such as `192.0.2.7/24`.
+    pub own: Vec<String>,
+    pub gateway: String,
+    pub name_servers: Vec<String>,
+}
+
+/// Returns an address with its network bits from what the service lists.
+fn address_text(entry: &Section) -> Option<String> {
+    let bits: u32 = entry.get("prefix")?.downcast_ref().ok()?;
+    Some(format!("{}/{bits}", text(entry, "address")?))
+}
+
+pub(super) fn is_real(path: &OwnedObjectPath) -> bool {
+    path.as_str() != NO_OBJECT
+}
+
+/// Reads what a network gave a device, which is nothing before it is connected.
+pub(super) async fn read_addresses(bus: &Connection, config: OwnedObjectPath) -> zbus::Result<Addresses> {
+    if !is_real(&config) {
+        return Ok(Addresses::default());
+    }
+    let config = AddressConfigProxy::builder(bus).path(config).build().await?;
+    let servers = config.nameserver_data().await?;
+    Ok(Addresses {
+        own: config.address_data().await?.iter().filter_map(address_text).collect(),
+        gateway: config.gateway().await?,
+        name_servers: servers.iter().filter_map(|server| text(server, "address")).collect(),
+    })
+}
 
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct WirelessState {
@@ -145,5 +204,23 @@ impl Service for WirelessNetwork {
 
     async fn apply(bus: &Connection, is_on: &bool) -> zbus::Result<()> {
         NetworkManagerProxy::new(bus).await?.set_wireless_enabled(*is_on).await
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn owned(value: Variant<'_>) -> OwnedVariant {
+        OwnedVariant::try_from(value).expect("the value holds no files")
+    }
+
+    #[test]
+    fn addresses_are_shown_with_their_network() {
+        let entry = Section::from([
+            ("address".to_owned(), owned(Variant::from("192.0.2.7"))),
+            ("prefix".to_owned(), owned(Variant::from(24_u32))),
+        ]);
+        assert_eq!(address_text(&entry).as_deref(), Some("192.0.2.7/24"));
     }
 }

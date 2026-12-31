@@ -15,6 +15,9 @@ use crate::{
 };
 
 const DEFAULT_LOCK_MINUTES: u32 = 5;
+const DEFAULT_TRASH_DAYS: u32 = 30;
+/// The longest time something is kept before it is deleted, which is ten years.
+const MAX_DAYS: u32 = 3650;
 /// The longest time a user can choose, which is one day.
 const MAX_MINUTES: u32 = 24 * 60;
 /// The slowest and the fastest pointer.
@@ -127,8 +130,10 @@ pub struct Settings {
     pub suspend_on_battery_minutes: u32,
     /// Whether the top bar shows the charge as a number.
     pub has_battery_percentage: bool,
-    /// A picture file, or nothing for the plain background.
+    /// A picture file, or nothing for the background that comes with the desktop.
     pub wallpaper: String,
+    /// Whether a color is used in place of the standard background, where a picture wins over both.
+    pub has_plain_background: bool,
     /// Whether notifications stay in the list without appearing on the screen.
     pub is_do_not_disturb: bool,
     /// The size of everything on the screen in percent, or 0 for what fits the screen.
@@ -196,6 +201,18 @@ pub struct Settings {
     pub night_light_kelvin: u32,
     pub night_light_start_hour: u8,
     pub night_light_end_hour: u8,
+    /// The language of programs, such as `de_DE.UTF-8`, or nothing for the one of the computer.
+    pub language: String,
+    /// The language whose dates and numbers are used, or nothing for the one above.
+    pub formats: String,
+    /// Whether programs may list the files that were used last.
+    pub remembers_files: bool,
+    /// Days until a used file is forgotten, or 0 for never.
+    pub history_days: u32,
+    /// Whether files in the trash are deleted after a while.
+    pub empties_trash: bool,
+    /// Days until a file in the trash is deleted.
+    pub trash_days: u32,
     /// Whether all screens show the same.
     pub is_mirroring: bool,
     /// Whether the screen stays as it is when the computer is turned.
@@ -228,6 +245,7 @@ impl Default for Settings {
             suspend_on_battery_minutes: 0,
             has_battery_percentage: false,
             wallpaper: String::new(),
+            has_plain_background: false,
             is_do_not_disturb: false,
             scale_percent: 0,
             pointer_speed: 0,
@@ -269,6 +287,12 @@ impl Default for Settings {
             night_light_start_hour: DEFAULT_NIGHT_START_HOUR,
             night_light_end_hour: DEFAULT_NIGHT_END_HOUR,
             app_folders: Vec::new(),
+            language: String::new(),
+            formats: String::new(),
+            remembers_files: true,
+            history_days: 0,
+            empties_trash: false,
+            trash_days: DEFAULT_TRASH_DAYS,
             is_mirroring: false,
             is_rotation_locked: false,
             changed_shortcuts: Vec::new(),
@@ -286,6 +310,22 @@ fn minutes(count: u32) -> Option<Duration> {
 pub(crate) fn scale_of(percent: u32) -> Option<f64> {
     const WHOLE_PERCENT: f64 = 100.0;
     (percent > 0).then(|| f64::from(percent) / WHOLE_PERCENT)
+}
+
+/// What is behind the windows.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Background<'a> {
+    /// The drawing that comes with the desktop.
+    Standard,
+    /// Only a color.
+    Plain,
+    Picture(&'a Path),
+}
+
+/// Returns whether a language can be told to programs, where no text means no choice.
+fn is_locale(name: &str) -> bool {
+    let is_plain = |letter: char| letter.is_ascii_alphanumeric() || "_.@-".contains(letter);
+    name.chars().all(is_plain)
 }
 
 /// Splits a layout such as `us(intl)` into its name and variant.
@@ -347,8 +387,22 @@ impl Settings {
         })
     }
 
-    pub fn wallpaper_file(&self) -> Option<&Path> {
-        (!self.wallpaper.is_empty()).then(|| Path::new(&self.wallpaper))
+    pub fn background(&self) -> Background<'_> {
+        if !self.wallpaper.is_empty() {
+            Background::Picture(Path::new(&self.wallpaper))
+        } else if self.has_plain_background {
+            Background::Plain
+        } else {
+            Background::Standard
+        }
+    }
+
+    pub fn set_background(&mut self, background: Background) {
+        self.has_plain_background = background == Background::Plain;
+        self.wallpaper = match background {
+            Background::Picture(file) => file.to_string_lossy().into_owned(),
+            Background::Standard | Background::Plain => String::new(),
+        };
     }
 
     /// Returns the color of the screen at an hour, or nothing for the usual one.
@@ -405,6 +459,10 @@ impl Settings {
             ))
         } else if self.night_light_start_hour.max(self.night_light_end_hour) >= HOURS_PER_DAY {
             Err("the night light must start and end at an hour from 0 to 23".to_owned())
+        } else if !is_locale(&self.language) || !is_locale(&self.formats) {
+            Err("a language must look like de_DE.UTF-8".to_owned())
+        } else if self.history_days > MAX_DAYS || !(1..=MAX_DAYS).contains(&self.trash_days) {
+            Err(format!("files must be kept from 1 to {MAX_DAYS} days"))
         } else if self.input_method.contains('/') {
             Err("the input method must be the name of a desktop entry, not a path".to_owned())
         } else {
@@ -441,6 +499,12 @@ impl Settings {
         table.extend(changes);
         Self::from_text(&table.to_string())
     }
+}
+
+/// Returns whether programs may remember the files that the user opened.
+pub fn may_remember_files() -> bool {
+    let settings = settings_file().and_then(|file| Settings::load(&file));
+    settings.is_ok_and(|settings| settings.remembers_files)
 }
 
 /// Returns the file for the settings of the user who runs this program.
@@ -548,6 +612,29 @@ mod tests {
         };
         changed.save(&folder.file()).expect("the folder is writable");
         assert_eq!(Settings::load(&folder.file()).expect("the file is valid"), changed);
+    }
+
+    #[test]
+    fn a_background_is_kept_as_it_was_chosen() {
+        let mut settings = Settings::default();
+        assert_eq!(settings.background(), Background::Standard);
+        for background in [
+            Background::Picture(Path::new("/a.png")),
+            Background::Plain,
+            Background::Standard,
+        ] {
+            settings.set_background(background);
+            assert_eq!(settings.background(), background);
+        }
+    }
+
+    #[test]
+    fn values_that_would_harm_programs_are_refused() {
+        let settings = Settings::default();
+        assert!(settings.with_changes("language = \"de_DE.UTF-8\"").is_ok());
+        assert!(settings.with_changes("language = \"a b\"").is_err());
+        assert!(settings.with_changes("formats = \"x=y\"").is_err());
+        assert!(settings.with_changes("trash_days = 0").is_err());
     }
 
     #[test]
