@@ -1,4 +1,4 @@
 [D-BUS Service]
 Name=org.runome.Settings
-Exec=/bin/false
+Exec=/usr/bin/runome-settings-daemon
 SystemdService=runome-settings-daemon.service

@@ -1,4 +1,4 @@
 [D-BUS Service]
 Name=org.freedesktop.impl.portal.desktop.runome
-Exec=/bin/false
+Exec=/usr/bin/runome-settings-daemon
 SystemdService=runome-settings-daemon.service
