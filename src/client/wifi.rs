@@ -105,6 +105,11 @@ impl Protection {
         )
     }
 
+    /// Returns whether the user has to enter something to get in.
+    pub fn needs_login(self) -> bool {
+        self.needs_password() || self == Protection::Account
+    }
+
     /// Returns what NetworkManager calls the way to log in.
     fn key_management(self) -> Option<&'static str> {
         match self {
