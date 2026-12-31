@@ -551,6 +551,7 @@ dependencies = [
  "async-io",
  "futures",
  "pulseaudio",
+ "rustix",
  "serde",
  "sha-crypt",
  "toml",

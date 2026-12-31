@@ -8,12 +8,13 @@ publish = false
 
 [features]
 # What other programs need to follow the settings and devices.
-client = ["dep:async-io", "dep:pulseaudio", "dep:sha-crypt"]
+client = ["dep:async-io", "dep:pulseaudio", "dep:rustix", "dep:sha-crypt"]
 
 [dependencies]
 async-io = { version = "2", optional = true }
 futures = "0.3"
 pulseaudio = { version = "0.3.2", optional = true }
+rustix = { version = "1", features = ["fs"], optional = true }
 serde = { version = "1", features = ["derive"] }
 sha-crypt = { version = "0.6", features = ["getrandom"], optional = true }
 toml = "1"
