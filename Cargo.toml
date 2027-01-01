@@ -1,6 +1,6 @@
 [package]
 name = "runome-settings-daemon"
-version = "0.1.0"
+version = "0.1.1"
 description = "Keeps the settings of the RUNOME desktop and watches the battery"
 edition = "2024"
 rust-version = "1.100"
@@ -8,24 +8,30 @@ publish = false
 
 [features]
 # What other programs need to follow the settings and devices.
-client = ["dep:async-io", "dep:jiff", "dep:pulseaudio", "dep:rustix", "dep:sha-crypt"]
+client = ["dep:async-io", "dep:pulseaudio", "dep:rustix", "dep:sha-crypt"]
 
 [dependencies]
 async-io = { version = "2", optional = true }
+chrono = { version = "0.4", default-features = false, features = ["clock", "std"] }
+chrono-tz = "0.10"
 futures = "0.3"
-jiff = { version = "1.1.1", optional = true }
+icalendar = { version = "0.17.5", features = ["chrono-tz"] }
+jiff = { version = "1.1.1", features = ["serde"] }
 pulseaudio = { version = "0.3.2", optional = true }
+rrule = "0.14"
+rtk = { path = "../rtk", default-features = false }
 rustix = { version = "1", features = ["fs"], optional = true }
 serde = { version = "1", features = ["derive"] }
+serde_json = "1"
 sha-crypt = { version = "0.6", features = ["getrandom"], optional = true }
 toml = "1"
 tracing = "0.1"
 tracing-subscriber = { version = "0.3", default-features = false, features = ["env-filter", "fmt"] }
-zbus = "6.10"
+zbus = "6.12"
 
 [dev-dependencies]
 # Connects two programs of a test without a bus.
-zbus = { version = "6.10", features = ["p2p"] }
+zbus = { version = "6.12", features = ["p2p"] }
 
 [lints.rust]
 unsafe_code = "deny"

@@ -5,8 +5,10 @@ use std::{
     fs, io,
     path::{Path, PathBuf},
     process::Command,
+    time::Duration,
 };
 
+use rtk::programs::output_within;
 use tracing::debug;
 use zbus::{Connection, OwnedObjectPath, OwnedVariant, Variant};
 
@@ -246,11 +248,12 @@ fn import_with_plugin(file: &Path) -> zbus::Result<()> {
                 .to_owned(),
         ));
     }
+    const LIMIT: Duration = Duration::from_secs(30);
     let mut problem = String::new();
     for kind in kinds {
         let mut command = Command::new("nmcli");
         command.args(["connection", "import", "type", &kind, "file"]).arg(file);
-        match command.output() {
+        match output_within(&mut command, "", LIMIT) {
             Ok(output) if output.status.success() => return Ok(()),
             Ok(output) => problem = String::from_utf8_lossy(&output.stderr).trim().to_owned(),
             Err(error) => problem = format!("nmcli cannot be started: {error}"),

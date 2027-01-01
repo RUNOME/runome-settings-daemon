@@ -10,6 +10,7 @@ use std::{
 use serde::{Deserialize, Serialize};
 
 use crate::{
+    places::Place,
     screens::{self, ScreenSettings},
     shortcuts::{self, ChangedShortcut, OwnShortcut},
 };
@@ -195,6 +196,8 @@ pub struct Settings {
     pub has_natural_scrolling: bool,
     /// Whether one finger at the edge of a touchpad scrolls instead of two anywhere.
     pub has_edge_scrolling: bool,
+    /// Whether two fingers that move sideways turn the pages in the overview, where three always do.
+    pub has_two_finger_pages: bool,
     pub has_tap_to_click: bool,
     /// Whether the lower right corner of a touchpad is the right button, instead of a press with two fingers.
     pub has_corner_click: bool,
@@ -274,6 +277,11 @@ pub struct Settings {
     pub is_mirroring: bool,
     /// Whether the screen stays as it is when the computer is turned.
     pub is_rotation_locked: bool,
+    pub temperature_scale: TemperatureScale,
+    /// Cities whose time is in the menu of the clock, which come late because the file format wants tables there.
+    pub clock_places: Vec<Place>,
+    /// Cities whose weather is in the menu of the clock.
+    pub weather_places: Vec<Place>,
     /// Applications in the order of their search results, which come late because the file format wants tables there.
     pub search_apps: Vec<SearchApp>,
     /// Shortcuts with other keys than usual, which come late because the file format wants tables there.
@@ -283,6 +291,43 @@ pub struct Settings {
     pub app_folders: Vec<AppFolder>,
     /// Choices for single screens, which come last because the file format wants tables there.
     pub screens: Vec<ScreenSettings>,
+}
+
+/// How temperatures are written.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum TemperatureScale {
+    /// The way it is usual in the country of the user.
+    #[default]
+    Automatic,
+    Celsius,
+    Fahrenheit,
+}
+
+impl TemperatureScale {
+    pub const ALL: [Self; 3] = [Self::Automatic, Self::Celsius, Self::Fahrenheit];
+
+    pub fn name(self) -> &'static str {
+        match self {
+            Self::Automatic => "Automatic",
+            Self::Celsius => "Celsius",
+            Self::Fahrenheit => "Fahrenheit",
+        }
+    }
+
+    /// Decides with a locale such as `en_US.UTF-8`.
+    pub fn is_fahrenheit(self, locale: &str) -> bool {
+        const COUNTRIES: [&str; 8] = ["US", "BS", "BZ", "FM", "KY", "LR", "MH", "PW"];
+        let country = || {
+            let name = locale.split(['.', '@']).next()?;
+            name.split_once('_').map(|(_, country)| country)
+        };
+        match self {
+            Self::Automatic => country().is_some_and(|country| COUNTRIES.contains(&country)),
+            Self::Celsius => false,
+            Self::Fahrenheit => true,
+        }
+    }
 }
 
 /// What the user decided about the search results of an application.
@@ -326,6 +371,7 @@ impl Default for Settings {
             touchpad_speed: 0,
             has_natural_scrolling: true,
             has_edge_scrolling: false,
+            has_two_finger_pages: true,
             has_tap_to_click: true,
             has_corner_click: false,
             has_key_repeat: true,
@@ -373,6 +419,9 @@ impl Default for Settings {
             trash_days: DEFAULT_TRASH_DAYS,
             is_mirroring: false,
             is_rotation_locked: false,
+            temperature_scale: TemperatureScale::default(),
+            clock_places: Vec::new(),
+            weather_places: Vec::new(),
             search_apps: Vec::new(),
             changed_shortcuts: Vec::new(),
             own_shortcuts: Vec::new(),

@@ -2,10 +2,14 @@
 
 #[cfg(feature = "client")]
 pub mod client;
+pub mod events;
+pub mod forecast;
 pub mod layouts;
+pub mod places;
 pub mod screens;
 pub mod settings;
 pub mod shortcuts;
+pub mod watchdog;
 
 pub use settings::{AppFolder, Settings};
 

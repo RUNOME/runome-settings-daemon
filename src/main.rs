@@ -1,15 +1,17 @@
-//! Keeps the settings of the desktop, tells programs about them and watches the battery.
+//! Keeps the settings and the calendar of the desktop, asks for the weather and watches the battery.
 
+mod agenda;
 mod battery;
 mod games;
 mod privacy;
 mod service;
 mod tidy;
+mod weather;
 
 use std::{env, pin::pin, process::ExitCode, sync::Arc};
 
-use futures::future::select;
-use runome_settings_daemon::{SETTINGS_NAME, SETTINGS_PATH, Settings, settings::settings_file};
+use futures::future::{join, select};
+use runome_settings_daemon::{SETTINGS_NAME, SETTINGS_PATH, Settings, settings::settings_file, watchdog};
 use tracing::{error, info, warn};
 use tracing_subscriber::EnvFilter;
 use zbus::connection;
@@ -23,6 +25,7 @@ async fn run() -> Result<(), Box<dyn std::error::Error>> {
     // Starting with defaults would later overwrite a file that only has a typing mistake.
     let settings = Settings::load(&file).map_err(|error| format!("could not read {}: {error}", file.display()))?;
     let store = Store::new(file, settings);
+    let weather_store = Arc::clone(&store);
     tidy::start(Arc::clone(&store))?;
     let session = connection::Builder::session()
         .serve_at(SETTINGS_PATH, DesktopInterface(store.clone()))
@@ -32,6 +35,9 @@ async fn run() -> Result<(), Box<dyn std::error::Error>> {
         .build()
         .await
         .map_err(|error| format!("another copy may be running: {error}"))?;
+    if let Err(error) = watchdog::start(SETTINGS_NAME.try_into()?) {
+        warn!(%error, "Nothing starts the settings again if they hang");
+    }
     info!("The settings are ready");
     let watch = async {
         if let Err(error) = battery::watch(&session).await {
@@ -45,8 +51,15 @@ async fn run() -> Result<(), Box<dyn std::error::Error>> {
         }
         std::future::pending::<()>().await;
     };
+    if let Err(error) = agenda::serve(&session).await {
+        warn!(%error, "There is no calendar");
+    }
+    if let Err(error) = weather::serve(&session, weather_store).await {
+        warn!(%error, "There is no weather");
+    }
     // The session is over when its bus is gone.
-    select(pin!(session.closed()), select(pin!(watch), pin!(games))).await;
+    let work = join(watch, games);
+    select(pin!(session.closed()), pin!(work)).await;
     Ok(())
 }
 

@@ -7,3 +7,5 @@ Type=dbus
 BusName=org.runome.Settings
 ExecStart=runome-settings-daemon
 Restart=on-failure
+# A service that hangs gets no sign of life out, and systemd starts it again after this time.
+WatchdogSec=30

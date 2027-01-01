@@ -1,0 +1,13 @@
+[[PackageOverrides]]
+name = "rtk"
+ecosystem = "crates.io"
+ignore = true
+reason = "The toolkit of RUNOME shares its name with an unrelated program."
+
+[[IgnoredVulns]]
+id = "RUSTSEC-2026-0543"
+reason = "The calendar libraries icalendar and rrule still need chrono, which gets no updates any more and has no known flaw."
+
+[[IgnoredVulns]]
+id = "RUSTSEC-2026-0555"
+reason = "The calendar libraries icalendar and rrule still need chrono-tz, which gets no updates any more and has no known flaw."

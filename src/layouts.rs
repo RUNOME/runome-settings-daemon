@@ -2,11 +2,12 @@
 
 use std::fs;
 
+use rtk::folders::shared_file;
 use tracing::warn;
 
 /// What the layout without a code is called.
 pub const OWN_LAYOUT: &str = "Layout of This Computer";
-const LIST_FILE: &str = "/usr/share/X11/xkb/rules/evdev.lst";
+const LIST_FILE: &str = "X11/xkb/rules/evdev.lst";
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Layout {
@@ -55,8 +56,12 @@ pub fn name_of<'a>(layouts: &'a [Layout], code: &'a str) -> &'a str {
 }
 
 pub fn read() -> Vec<Layout> {
-    let list = fs::read_to_string(LIST_FILE).unwrap_or_else(|error| {
-        warn!(%error, file = LIST_FILE, "The keyboard layouts cannot be listed");
+    let Some(file) = shared_file(LIST_FILE) else {
+        warn!(file = LIST_FILE, "The keyboard layouts are not installed");
+        return Vec::new();
+    };
+    let list = fs::read_to_string(&file).unwrap_or_else(|error| {
+        warn!(%error, file = %file.display(), "The keyboard layouts cannot be listed");
         String::new()
     });
     parse(&list)

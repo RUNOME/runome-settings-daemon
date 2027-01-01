@@ -10,6 +10,7 @@ files="\
 644 data/runome-settings-daemon.service /usr/lib/systemd/user/runome-settings-daemon.service
 644 data/org.runome.Settings.service /usr/share/dbus-1/services/org.runome.Settings.service
 644 data/org.freedesktop.impl.portal.desktop.runome.service /usr/share/dbus-1/services/org.freedesktop.impl.portal.desktop.runome.service
+644 data/places.tsv /usr/share/runome/places.tsv
 644 data/runome.portal /usr/share/xdg-desktop-portal/portals/runome.portal"
 
 case ${1:-install} in

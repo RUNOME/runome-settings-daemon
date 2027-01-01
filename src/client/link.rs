@@ -3,9 +3,15 @@
 use std::{
     future::Future,
     io,
-    sync::mpsc::{Receiver, Sender, channel},
+    sync::{
+        Arc,
+        mpsc::{Receiver, Sender, channel},
+    },
     thread,
+    time::Duration,
 };
+
+use async_io::Timer;
 
 use futures::{
     FutureExt, Stream, StreamExt,
@@ -14,7 +20,18 @@ use futures::{
     stream::select_all,
 };
 use tracing::{debug, warn};
-use zbus::{Connection, MatchRule, MessageStream, fdo::DBusProxy, message::Type};
+use zbus::{
+    Connection, MatchRule, MessageStream,
+    fdo::{self, DBusProxy},
+    message::Type,
+};
+
+/// How long a service may take for an answer that needs nothing from the user.
+///
+/// A service that hangs is started again before this time is over.
+pub(super) const PATIENCE: Duration = Duration::from_secs(40);
+/// How long to wait before a service that gave no answer is asked again.
+const LOOK_AGAIN: Duration = Duration::from_secs(5);
 
 /// Who a service works for.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -143,15 +160,54 @@ fn explain(error: zbus::Error) -> String {
     }
 }
 
+/// Gives up on work that takes too long, so that nobody waits forever for a service that hangs.
+pub(super) async fn in_time<T>(patience: Duration, work: impl Future<Output = zbus::Result<T>>) -> zbus::Result<T> {
+    match select(Box::pin(work), Timer::after(patience)).await {
+        Either::Left((result, _)) => result,
+        Either::Right(_) => {
+            let error = io::Error::new(io::ErrorKind::TimedOut, "the service does not answer");
+            Err(zbus::Error::InputOutput(Arc::new(error)))
+        }
+    }
+}
+
+/// Returns whether a service may be fine again after it is started once more.
+pub(super) fn is_without_answer(error: &zbus::Error) -> bool {
+    match error {
+        zbus::Error::InputOutput(error) => error.kind() == io::ErrorKind::TimedOut,
+        other => matches!(
+            fdo::Error::from(other.clone()),
+            fdo::Error::NoReply(_) | fdo::Error::Timeout(_) | fdo::Error::TimedOut(_)
+        ),
+    }
+}
+
 /// Reads the state unless the service does not run, since asking would start it.
+///
+/// Returns an error only if the service runs but gives no answer.
 async fn read_if_running<S: Service>(bus: &Connection, names: &DBusProxy<'_>) -> zbus::Result<S::State> {
     if !names.name_has_owner(S::BUS_NAME.try_into()?).await? {
         return Ok(S::State::default());
     }
-    Ok(S::read(bus).await.unwrap_or_else(|error| {
-        debug!(%error, service = S::BUS_NAME, "The service gave no answer");
-        S::State::default()
-    }))
+    match in_time(PATIENCE, S::read(bus)).await {
+        Err(error) if is_without_answer(&error) => Err(error),
+        Err(error) => {
+            debug!(%error, service = S::BUS_NAME, "The service refused to answer");
+            Ok(S::State::default())
+        }
+        read => read,
+    }
+}
+
+/// Waits for the next event, or for as long as a service that gave no answer is left alone.
+async fn next_event<R>(events: &mut (impl Stream<Item = Event<R>> + Unpin), is_silent: bool) -> Option<Event<R>> {
+    if !is_silent {
+        return events.next().await;
+    }
+    match select(events.next(), Timer::after(LOOK_AGAIN)).await {
+        Either::Left((event, _)) => event,
+        Either::Right(_) => Some(Event::Changed),
+    }
 }
 
 /// Notes once that something changed, however many signals say so.
@@ -217,7 +273,12 @@ async fn work<S: Service>(
     let mut last = S::State::default();
     let mut finished = 0;
     loop {
-        let state = read_if_running::<S>(bus, &names).await?;
+        let read = read_if_running::<S>(bus, &names).await;
+        let is_silent = read.is_err();
+        let state = read.unwrap_or_else(|error| {
+            warn!(%error, service = S::BUS_NAME, "The service gave no answer");
+            S::State::default()
+        });
         if state != last {
             last = state.clone();
             if reports.send(Report::State(state)).is_err() {
@@ -233,7 +294,7 @@ async fn work<S: Service>(
             finished = 0;
             wake();
         }
-        let Some(first) = events.next().await else {
+        let Some(first) = next_event(&mut events, is_silent).await else {
             return Ok(());
         };
         // Services report many small changes in a row, which one look at the state covers.
@@ -296,6 +357,21 @@ mod tests {
         beside(take_in, ask).await?;
         assert_eq!(changes.next().await, Some(()));
         Ok(())
+    }
+
+    #[test]
+    fn nobody_waits_forever_for_an_answer() {
+        let never = in_time(Duration::from_millis(10), std::future::pending::<zbus::Result<()>>());
+        let error = zbus::block_on(never).expect_err("the work never ends");
+        assert!(is_without_answer(&error));
+        assert!(!is_without_answer(&zbus::Error::Failure("no".to_owned())));
+    }
+
+    #[test]
+    fn a_silent_service_is_asked_again() {
+        let mut nothing = futures::stream::pending::<Event<()>>();
+        let event = zbus::block_on(next_event(&mut nothing, true));
+        assert!(matches!(event, Some(Event::Changed)));
     }
 
     #[test]

@@ -1,7 +1,8 @@
 //! Tells programs made for GNOME whether they may remember the files that were used.
 
-use std::{process::Command, thread};
+use std::{process::Command, thread, time::Duration};
 
+use rtk::programs::output_within;
 use runome_settings_daemon::Settings;
 use tracing::warn;
 
@@ -23,16 +24,19 @@ fn values(settings: &Settings) -> [(&'static str, String); 2] {
 
 /// Passes a change on, without waiting for it.
 pub fn follow_change(before: &Settings, now: &Settings) {
+    const LIMIT: Duration = Duration::from_secs(5);
     let (known, wanted) = (values(before), values(now));
     if known == wanted {
         return;
     }
     let write = move || {
         for (key, value) in wanted {
-            let written = Command::new("gsettings").args(["set", SCHEMA, key, &value]).status();
+            let written = output_within(Command::new("gsettings").args(["set", SCHEMA, key, &value]), "", LIMIT);
             match written {
-                Ok(status) if status.success() => {}
-                Ok(status) => warn!(%status, key, "Other programs did not learn about the file history"),
+                Ok(output) if output.status.success() => {}
+                Ok(output) => {
+                    warn!(status = %output.status, key, "Other programs did not learn about the file history")
+                }
                 Err(error) => warn!(%error, "Other programs did not learn about the file history"),
             }
         }
